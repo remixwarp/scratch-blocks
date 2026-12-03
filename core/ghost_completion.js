@@ -3,7 +3,10 @@
  * Ghost Block Completion for Scratch Blocks (remixwarp fork)
  * 幽灵积木代码补全系统：像 VS Code 一样在当前积木链下方渲染半透明候选积木，
  * Tab/Enter 接受并用 XML 还原插入，← → / A D 切换候选，Esc 取消。
- * 补全框边框读取当前编辑器主题主色（--ui-primary），不使用固定变体色。
+ * 补全面板为长方形浮层：标题栏 + 积木预览 + 图标按钮（上一个 / 应用 / 下一个）。
+ * 图标复用 scratch-gui 自带 SVG（cards/icon--prev、icon--next、menu-bar/check），
+ * 以 CSS mask 内联，图标色随按钮文字色；面板配色直接绑定编辑器主题 CSS 变量
+ * （--ui-modal-* / --ui-primary / --ui-secondary），自动适配浅色与深色模式。
  */
 
 'use strict';
@@ -101,6 +104,56 @@
   var svgCache = {};   // 候选 id -> 克隆的 SVG DOM（避免重复临时渲染）
 
   // ---------- 工具 ----------
+
+  // 编辑器自带图标（scratch-gui），内联为 data URI，避免依赖 webpack import。
+  // 这些 SVG 原为白色填充，用作 mask 时只取形状，颜色由按钮的 currentColor 决定。
+  var ICONS = {
+    prev: 'data:image/svg+xml,' + encodeURIComponent(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M10.1575922,16.994103 C9.84650021,16.994103 9.55614768,16.8751967 9.34045723,16.6608889 L4.99899559,12.3194272 C4.66301623,11.9627084 4.57314521,11.4621959 4.75980041,11.0321977 C4.94507298,10.6021994 5.35433178,10.3367342 5.82857425,10.3367342 L7.47528788,10.3367342 L8.31454496,4.29463633 C8.43483386,3.36965613 9.23952516,2.6658969 10.1866275,2.6658969 C10.2682027,2.6658969 10.3511606,2.67142742 10.4327358,2.68110584 C11.2872018,2.81522106 11.9467168,3.48164924 12.0504142,4.30154948 L12.9117934,10.3367342 L14.4866102,10.3367342 C14.9663832,10.3367342 15.3936162,10.618791 15.5747408,11.0543198 C15.7558655,11.4926138 15.6576987,11.9779173 15.3161888,12.3194272 L10.9747272,16.6608889 C10.7590367,16.8751967 10.4686842,16.994103 10.1575922,16.994103" transform="translate(10.164103, 9.830000) rotate(-270.000000) translate(-10.164103, -9.830000)"/></svg>'
+    ),
+    next: 'data:image/svg+xml,' + encodeURIComponent(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M10.1575922,16.994103 C9.84650021,16.994103 9.55614768,16.8751967 9.34045723,16.6608889 L4.99899559,12.3194272 C4.66301623,11.9627084 4.57314521,11.4621959 4.75980041,11.0321977 C4.94507298,10.6021994 5.35433178,10.3367342 5.82857425,10.3367342 L7.47528788,10.3367342 L8.31454496,4.29463633 C8.43483386,3.36965613 9.23952516,2.6658969 10.1866275,2.6658969 C10.2682027,2.6658969 10.3511606,2.67142742 10.4327358,2.68110584 C11.2872018,2.81522106 11.9467168,3.48164924 12.0504142,4.30154948 L12.9117934,10.3367342 L14.4866102,10.3367342 C14.9663832,10.3367342 15.3936162,10.618791 15.5747408,11.0543198 C15.7558655,11.4926138 15.6576987,11.9779173 15.3161888,12.3194272 L10.9747272,16.6608889 C10.7590367,16.8751967 10.4686842,16.994103 10.1575922,16.994103" transform="translate(10.164103, 9.830000) rotate(-90.000000) translate(-10.164103, -9.830000)"/></svg>'
+    ),
+    apply: 'data:image/svg+xml,' + encodeURIComponent(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 15 12"><path fill-rule="evenodd" clip-rule="evenodd" d="M5.1715 11.403C4.74533 11.403 4.31916 11.2398 3.99453 10.9152L0.798242 7.71892C0.147331 7.06801 0.147331 6.01589 0.798242 5.36498C1.44915 4.71407 2.50127 4.71407 3.15218 5.36498L5.1715 7.38431L11.4692 1.08828C12.1184 0.43737 13.1722 0.43737 13.8231 1.08828C14.4724 1.73753 14.4724 2.7913 13.8231 3.44222L6.34847 10.9152C6.02384 11.2398 5.59767 11.403 5.1715 11.403Z"/></svg>'
+    )
+  };
+
+  // 读取 documentElement 上的主题 CSS 变量（由 guiHelpers.applyGuiColors 写入，
+  // 值为 hsla()/hex 字符串，浏览器可直接使用）。空则返回兜底值。
+  function themeVar(name, fallback) {
+    try {
+      var v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+      if (v) return v;
+    } catch (e) {}
+    return fallback;
+  }
+
+  // 判断当前编辑器是否为深色主题：优先 color-scheme，其次 data-gui-theme 名称。
+  function isDarkTheme() {
+    var scheme = themeVar('--color-scheme', '');
+    if (scheme === 'dark' || scheme === 'light') return scheme === 'dark';
+    var name = '';
+    try { name = document.documentElement.getAttribute('data-gui-theme') || ''; } catch (e) {}
+    if (/dark|midnight|night/i.test(name)) return true;
+    return false;
+  }
+
+  // 面板整套配色。直接引用主题 CSS 变量——深色模式自动变深、浅色模式文字清晰。
+  function getTheme() {
+    var dark = isDarkTheme();
+    return {
+      dark: dark,
+      panelBg: themeVar('--ui-modal-background', dark ? '#1e1e1e' : '#ffffff'),
+      panelFg: themeVar('--ui-modal-foreground', dark ? '#eeeeee' : '#575e75'),
+      headBg: themeVar('--ui-modal-header-background', dark ? '#333333' : '#4c97ff'),
+      headFg: themeVar('--ui-modal-header-foreground', '#ffffff'),
+      btnBg: themeVar('--ui-secondary', dark ? '#2e2e2e' : '#e9f1fc'),
+      border: themeVar('--ui-primary', '#75c1c4'),
+      subText: themeVar('--ui-tertiary', dark ? '#888888' : '#8c9bb5')
+    };
+  }
+
   function getAccentColor() {
     try {
       var v = getComputedStyle(document.documentElement).getPropertyValue('--ui-primary').trim();
@@ -187,6 +240,49 @@
     return host;
   }
 
+  // 创建图标按钮：图标用编辑器自带 SVG 的 mask，颜色跟随按钮文字色（currentColor），
+  // 因此浅色/深色模式下都能正确显示。事件阻止冒泡，避免落到 Blockly 画布。
+  function makeIconButton(iconKey, title, onClick, theme, primary, disabled) {
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'blocklyGhostBtn';
+    btn.title = title;
+    var textColor = primary ? theme.headFg : theme.panelFg;
+    var bg = primary ? theme.headBg : theme.btnBg;
+    btn.style.cssText = 'flex:1;display:inline-flex;align-items:center;justify-content:center;gap:6px;' +
+      'min-width:0;padding:8px 10px;cursor:' + (disabled ? 'default' : 'pointer') + ';' +
+      'border:1px solid ' + (primary ? theme.headBg : theme.subText) + ';border-radius:7px;' +
+      'background:' + bg + ';color:' + textColor + ';' +
+      'font:600 13px/1 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;' +
+      (disabled ? 'opacity:.4;' : '');
+
+    var span = document.createElement('span');
+    var url = ICONS[iconKey];
+    span.style.cssText = 'flex:0 0 auto;width:16px;height:16px;background-color:currentColor;' +
+      '-webkit-mask-image:url("' + url + '");mask-image:url("' + url + '");' +
+      '-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;' +
+      '-webkit-mask-position:center;mask-position:center;' +
+      '-webkit-mask-size:contain;mask-size:contain;';
+    btn.appendChild(span);
+
+    if (iconKey === 'apply') {
+      var t = document.createElement('span');
+      t.textContent = '应用';
+      t.style.cssText = 'white-space:nowrap;';
+      btn.appendChild(t);
+    }
+
+    btn.addEventListener('mousedown', function (e) { e.preventDefault(); e.stopPropagation(); });
+    if (!disabled) {
+      btn.addEventListener('click', function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        try { onClick(); } catch (err) {}
+      });
+    }
+    return btn;
+  }
+
   function renderGhost() {
     if (!candidates.length || !activeWorkspace) { clearGhost(); return; }
     var cand = candidates[candIndex];
@@ -259,17 +355,60 @@
       clone.setAttribute('opacity', '0.85');
     } catch (e) {}
 
-    clone.style.cssText = 'display:block;';
-    h.appendChild(clone);
-
-    // 候选切换标签（像 VS Code 的 1/2 提示）
-    var label = document.createElement('div');
+    // ---------- 长方形补全面板 ----------
+    var theme = getTheme();
     var idx = candIndex + 1, total = candidates.length;
-    label.className = 'blocklyGhostLabel';
-    label.textContent = cand.label + ' · ' + idx + '/' + total + ' · ←→切换 Tab应用';
-    label.style.cssText = 'position:absolute;left:0;top:-22px;white-space:nowrap;font:12px/1.4 sans-serif;' +
-      'color:#fff;background:' + accent + ';padding:2px 8px;border-radius:4px;box-shadow:0 1px 3px rgba(0,0,0,.25);';
-    h.appendChild(label);
+
+    // 面板外壳：圆角矩形卡片，配色全部取当前编辑器主题变量
+    h.style.cssText = 'position:fixed;z-index:10000;pointer-events:auto;display:none;' +
+      'box-sizing:border-box;width:300px;' +
+      'background:' + theme.panelBg + ';color:' + theme.panelFg + ';' +
+      'border:2px solid ' + theme.border + ';border-radius:10px;' +
+      'box-shadow:0 6px 20px rgba(0,0,0,0.28);overflow:hidden;' +
+      'font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;';
+
+    // 标题栏：候选名 + 计数 + 快捷键提示
+    var head = document.createElement('div');
+    head.className = 'blocklyGhostHead';
+    head.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;' +
+      'padding:7px 10px;background:' + theme.headBg + ';color:' + theme.headFg + ';' +
+      'font-weight:600;font-size:12px;';
+    var headTitle = document.createElement('span');
+    headTitle.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+    headTitle.textContent = cand.label;
+    head.appendChild(headTitle);
+    var counter = document.createElement('span');
+    counter.style.cssText = 'flex:0 0 auto;opacity:0.9;font-size:11px;';
+    counter.textContent = idx + ' / ' + total;
+    head.appendChild(counter);
+    h.appendChild(head);
+
+    // 积木预览区：浅色/深色模式下均给一个中性背景，容纳半透明幽灵积木
+    var preview = document.createElement('div');
+    preview.className = 'blocklyGhostPreview';
+    preview.style.cssText = 'position:relative;padding:8px 10px;' +
+      'min-height:44px;max-height:260px;overflow:auto;' +
+      'display:flex;align-items:center;justify-content:flex-start;';
+    clone.style.cssText = 'display:block;max-width:100%;height:auto;';
+    preview.appendChild(clone);
+    h.appendChild(preview);
+
+    // 按钮栏：上一个 / 应用 / 下一个（图标来自编辑器自带 SVG）
+    var bar = document.createElement('div');
+    bar.className = 'blocklyGhostActions';
+    bar.style.cssText = 'display:flex;gap:6px;padding:8px 10px 10px;' +
+      'border-top:1px solid ' + theme.subText + ';';
+    var single = candidates.length < 2;
+    bar.appendChild(makeIconButton('prev', '上一个（← / A）', function () { cycle(-1); }, theme, false, single));
+    bar.appendChild(makeIconButton('apply', '应用补全（Tab / Enter）', function () { accept(); }, theme, true, false));
+    bar.appendChild(makeIconButton('next', '下一个（→ / D）', function () { cycle(1); }, theme, false, single));
+    h.appendChild(bar);
+
+    // 快捷提示行（主题前景色，浅色/深色下都清晰）
+    var tip = document.createElement('div');
+    tip.style.cssText = 'padding:0 10px 8px;text-align:center;font-size:11px;opacity:0.75;color:' + theme.panelFg + ';';
+    tip.textContent = '← → 切换 · Tab 应用 · Esc 取消';
+    h.appendChild(tip);
 
     // 定位：出现在触发积木链最下方积木的屏幕位置
     var pos = anchorPosition(cand.chain);
