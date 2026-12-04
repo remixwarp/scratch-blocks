@@ -1,13 +1,14 @@
 /**
  * @license
  * Ghost Block Completion for Scratch Blocks (remixwarp fork)
- * 幽灵积木代码补全系统：像 VS Code 一样在当前积木链下方渲染半透明候选积木，
- * Tab/Enter 接受并用 XML 还原插入，← → / A D 切换候选，Esc 取消。
- * 拖动积木后弹出 VS Code IntelliSense 风格补全列表：候选逐项高亮，← → 在
- * 「当前积木及拼接上下文」的多种补全方式间切换；再次拖动会丢弃旧框并聚焦新块。
- * 图标复用 scratch-gui 自带 SVG（cards/icon--prev、icon--next、menu-bar/check），
- * 以 CSS mask 内联，图标色随按钮文字色；面板配色直接绑定编辑器主题 CSS 变量
- * （--ui-modal-* / --ui-primary / --ui-secondary），自动适配浅色与深色模式。
+ * 幽灵积木代码补全系统 —— 由「rw积木XML补全库」驱动的 VS Code 风格补全。
+ *
+ * 触发：拖动积木后，以其 opcode 在补全库中检索「同一块积木的多种补全版本」
+ *       （LIB 条目的 M1/M2/M3 + 方案 A/B/C），← → 在这些版本间切换。
+ * 视觉：新增积木 = 若有若无（半透明虚线幽灵）；
+ *       被替换/删除的原积木 = 半透明 + 微红 + 红色虚线；
+ *       引出积木 = 当前链到幽灵预览的连接线；补全框内显示积木预览（VS Code 风格）。
+ * Tab/Enter 应用（替换整条脚本） · Esc 取消 · 主题色随编辑器明暗模式自动适配。
  */
 
 'use strict';
@@ -22,88 +23,29 @@
   var GC = {};
   Blockly.GhostCompletion = GC;
 
-  // ---------- 补全示例库（来自 rw积木XML补全库.html 的优质片段） ----------
-  var EXAMPLES = [
-    {id: 'lib17-tpl', name: '按键移动控制', types: ["event_whenkeypressed", "control_repeat_until", "sensing_keypressed", "motion_changexby", "control_if", "operator_gt", "motion_xposition", "motion_setx"], xml: '<block xmlns="http://www.w3.org/1999/xhtml" type="event_whenkeypressed"><field name="KEY_OPTION">right arrow</field><next><block type="control_repeat_until"><value name="CONDITION"><block type="sensing_keypressed"><value name="KEY_OPTION"><shadow type="sensing_keyoptions"><field name="KEY_OPTION">left arrow</field></shadow></value></block></value><statement name="SUBSTACK"><block type="motion_changexby"><value name="DX"><shadow type="math_number"><field name="NUM">10</field></shadow></value><next><block type="control_if"><value name="CONDITION"><block type="operator_gt"><value name="OPERAND1"><shadow type="text"><field name="TEXT"></field></shadow><block type="motion_xposition"></block></value><value name="OPERAND2"><shadow type="text"><field name="TEXT">240</field></shadow></value></block></value><statement name="SUBSTACK"><block type="motion_setx"><value name="X"><shadow type="math_number"><field name="NUM">240</field></shadow></value></block></statement></block></next></block></statement></block></next></block>'},
-    {id: 'lib20-m2-a', name: '广播启动表演', types: ["event_whenbroadcastreceived", "looks_show", "looks_switchcostumeto", "motion_gotoxy", "looks_setsizeto", "looks_sayforsecs", "control_repeat", "motion_changexby", "event_broadcast", "looks_switchbackdropto"], xml: '<block xmlns="http://www.w3.org/1999/xhtml" type="event_whenbroadcastreceived"><field name="BROADCAST_OPTION" id="broadcastMsgId-w3" variabletype="broadcast_msg">w3</field><next><block type="looks_show"><next><block type="looks_switchcostumeto"><value name="COSTUME"><shadow type="looks_costume"><field name="COSTUME">汽艇</field></shadow></value><next><block type="motion_gotoxy"><value name="X"><shadow type="math_number"><field name="NUM">-230</field></shadow></value><value name="Y"><shadow type="math_number"><field name="NUM">-75</field></shadow></value><next><block type="looks_setsizeto"><value name="SIZE"><shadow type="math_number"><field name="NUM">70</field></shadow></value><next><block type="looks_sayforsecs"><value name="MESSAGE"><shadow type="text"><field name="TEXT">现在来到大海上了，一起冲冲浪</field></shadow></value><value name="SECS"><shadow type="math_number"><field name="NUM">2</field></shadow></value><next><block type="control_repeat"><value name="TIMES"><shadow type="math_whole_number"><field name="NUM">50</field></shadow></value><statement name="SUBSTACK"><block type="motion_changexby"><value name="DX"><shadow type="math_number"><field name="NUM">10</field></shadow></value></block></statement><next><block type="event_broadcast"><value name="BROADCAST_INPUT"><shadow type="event_broadcast_menu"><field name="BROADCAST_OPTION" id="broadcastMsgId-w4" variabletype="broadcast_msg">w4</field></shadow></value><next><block type="looks_switchbackdropto"><value name="BACKDROP"><shadow type="looks_backdrops"><field name="BACKDROP">海底</field></shadow></value></block></next></block></next></block></next></block></next></block></next></block></next></block></next></block></next></block>'},
-    {id: 'lib5-tpl', name: '坐标初始化', types: ["control_start_as_clone", "motion_setx", "data_itemoflist", "motion_sety", "data_itemoflist", "looks_switchcostumeto", "data_lengthoflist", "looks_show"], xml: '<block xmlns="http://www.w3.org/1999/xhtml" type="control_start_as_clone"><next><block type="motion_setx"><value name="X"><shadow type="math_number"><field name="NUM">10</field></shadow><block type="data_itemoflist"><field name="LIST">x</field><value name="INDEX"><shadow type="math_integer"><field name="NUM">last</field></shadow></value></block></value><next><block type="motion_sety"><value name="Y"><shadow type="math_number"><field name="NUM">10</field></shadow><block type="data_itemoflist"><field name="LIST">y</field><value name="INDEX"><shadow type="math_integer"><field name="NUM">last</field></shadow></value></block></value><next><block type="looks_switchcostumeto"><value name="COSTUME"><shadow type="looks_costume"><field name="COSTUME"></field></shadow><block type="data_lengthoflist"><field name="LIST">x</field></block></value><next><block type="looks_show"></block></next></block></next></block></next></block></next></block>'},
-    {id: 'lib7-tpl', name: '坐标+广播初始化', types: ["event_whenbroadcastreceived", "looks_hide", "data_deleteoflist", "data_deleteoflist", "data_deleteoflist"], xml: '<block xmlns="http://www.w3.org/1999/xhtml" type="event_whenbroadcastreceived"><field name="BROADCAST_OPTION">初始化</field><next><block type="looks_hide"><next><block type="data_deleteoflist"><field name="LIST">x</field><value name="INDEX"><shadow type="math_integer"><field name="NUM">all</field></shadow></value><next><block type="data_deleteoflist"><field name="LIST">y</field><value name="INDEX"><shadow type="math_integer"><field name="NUM">all</field></shadow></value><next><block type="data_deleteoflist"><field name="LIST">邻接矩阵</field><value name="INDEX"><shadow type="math_integer"><field name="NUM">all</field></shadow></value></block></next></block></next></block></next></block></next></block>'},
-    {id: 'lib9-tpl', name: '返回值计算', types: ["procedures_definition", "control_if_else", "operator_gt", "argument_reporter_string_number", "argument_reporter_string_number", "data_setvariableto", "argument_reporter_string_number", "data_setvariableto", "argument_reporter_string_number"], xml: '<block xmlns="http://www.w3.org/1999/xhtml" type="procedures_definition"><next><block type="control_if_else"><value name="CONDITION"><block type="operator_gt"><value name="OPERAND1"><shadow type="text"><field name="TEXT"></field></shadow><block type="argument_reporter_string_number"><field name="VALUE">a</field></block></value><value name="OPERAND2"><shadow type="text"><field name="TEXT"></field></shadow><block type="argument_reporter_string_number"><field name="VALUE">b</field></block></value></block></value><statement name="SUBSTACK"><block type="data_setvariableto"><field name="VARIABLE">retVal</field><value name="VALUE"><shadow type="text"><field name="TEXT"></field></shadow><block type="argument_reporter_string_number"><field name="VALUE">a</field></block></value></block></statement><statement name="SUBSTACK2"><block type="data_setvariableto"><field name="VARIABLE">retVal</field><value name="VALUE"><shadow type="text"><field name="TEXT"></field></shadow><block type="argument_reporter_string_number"><field name="VALUE">b</field></block></value></block></statement></block></next></block>'},
-    {id: 'lib12-tpl', name: '随机数处理', types: ["procedures_definition", "data_deleteoflist", "control_repeat", "argument_reporter_string_number", "data_addtolist", "operator_random"], xml: '<block xmlns="http://www.w3.org/1999/xhtml" type="procedures_definition"><next><block type="data_deleteoflist"><field name="LIST">随机数</field><value name="INDEX"><shadow type="math_integer"><field name="NUM">all</field></shadow></value><next><block type="control_repeat"><value name="TIMES"><shadow type="math_whole_number"><field name="NUM">10</field></shadow><block type="argument_reporter_string_number"><field name="VALUE">n</field></block></value><statement name="SUBSTACK"><block type="data_addtolist"><field name="LIST">随机数</field><value name="ITEM"><shadow type="text"><field name="TEXT"></field></shadow><block type="operator_random"><value name="FROM"><shadow type="math_number"><field name="NUM">1</field></shadow></value><value name="TO"><shadow type="math_number"><field name="NUM">200</field></shadow></value></block></value></block></statement></block></next></block></next></block>'},
-    {id: 'lib3-tpl', name: '栈操作', types: ["procedures_definition", "data_addtolist", "argument_reporter_string_number"], xml: '<block xmlns="http://www.w3.org/1999/xhtml" type="procedures_definition"><next><block type="data_addtolist"><field name="LIST">stack</field><value name="ITEM"><shadow type="text"><field name="TEXT"></field></shadow><block type="argument_reporter_string_number"><field name="VALUE">n</field></block></value></block></next></block>'},
-    {id: 'lib4-tpl', name: '栈弹值', types: ["procedures_definition", "data_setvariableto", "data_itemoflist", "data_deleteoflist"], xml: '<block xmlns="http://www.w3.org/1999/xhtml" type="procedures_definition"><next><block type="data_setvariableto"><field name="VARIABLE">popValue</field><value name="VALUE"><shadow type="text"><field name="TEXT"></field></shadow><block type="data_itemoflist"><field name="LIST">stack</field><value name="INDEX"><shadow type="math_integer"><field name="NUM">last</field></shadow></value></block></value><next><block type="data_deleteoflist"><field name="LIST">stack</field><value name="INDEX"><shadow type="math_integer"><field name="NUM">last</field></shadow></value></block></next></block></next></block>'},
-    {id: 'lib6-tpl', name: '广播初始化', types: ["event_whenbroadcastreceived", "looks_setsizeto", "looks_hide"], xml: '<block xmlns="http://www.w3.org/1999/xhtml" type="event_whenbroadcastreceived"><field name="BROADCAST_OPTION">初始化</field><next><block type="looks_setsizeto"><value name="SIZE"><shadow type="math_number"><field name="NUM">5</field></shadow></value><next><block type="looks_hide"></block></next></block></next></block>'},
-    {id: 'lib8-tpl', name: '广播分组', types: ["event_whenbroadcastreceived", "looks_switchcostumeto"], xml: '<block xmlns="http://www.w3.org/1999/xhtml" type="event_whenbroadcastreceived"><field name="BROADCAST_OPTION">当角色被双击时</field><next><block type="looks_switchcostumeto"><value name="COSTUME"><shadow type="looks_costume"><field name="COSTUME">opened</field></shadow></value></block></next></block>'},
-    {id: 'lib10-tpl', name: '递推计算', types: ["procedures_definition", "data_setvariableto", "data_setvariableto", "control_repeat", "argument_reporter_string_number", "data_setvariableto", "operator_multiply", "data_variable", "data_variable", "data_changevariableby"], xml: '<block xmlns="http://www.w3.org/1999/xhtml" type="procedures_definition"><next><block type="data_setvariableto"><field name="VARIABLE">retVal</field><value name="VALUE"><shadow type="text"><field name="TEXT">1</field></shadow></value><next><block type="data_setvariableto"><field name="VARIABLE">i</field><value name="VALUE"><shadow type="text"><field name="TEXT">1</field></shadow></value><next><block type="control_repeat"><value name="TIMES"><shadow type="math_whole_number"><field name="NUM">10</field></shadow><block type="argument_reporter_string_number"><field name="VALUE">n</field></block></value><statement name="SUBSTACK"><block type="data_setvariableto"><field name="VARIABLE">retVal</field><value name="VALUE"><shadow type="text"><field name="TEXT"></field></shadow><block type="operator_multiply"><value name="NUM1"><shadow type="math_number"><field name="NUM">10</field></shadow><block type="data_variable"><field name="VARIABLE">retVal</field></block></value><value name="NUM2"><shadow type="math_number"><field name="NUM">10</field></shadow><block type="data_variable"><field name="VARIABLE">i</field></block></value></block></value><next><block type="data_changevariableby"><field name="VARIABLE">i</field><value name="VALUE"><shadow type="math_number"><field name="NUM">1</field></shadow></value></block></next></block></statement></block></next></block></next></block></next></block>'},
-    {id: 'lib15-tpl', name: '循环绘制', types: ["procedures_definition", "control_repeat", "data_changevariableby", "motion_turnright", "data_variable", "motion_movesteps", "operator_multiply", "operator_mathop", "data_variable", "data_variable"], xml: '<block xmlns="http://www.w3.org/1999/xhtml" type="procedures_definition"><value name="custom_block"><shadow type="procedures_prototype"><mutation proccode="绘图" argumentids="[]" argumentnames="[]" argumentdefaults="[]" warp="false"/></shadow></value><next><block type="control_repeat"><value name="TIMES"><shadow type="math_whole_number"><field name="NUM">180</field></shadow></value><statement name="SUBSTACK"><block type="data_changevariableby"><field name="VARIABLE" id="`uHpY{QU)f2/)xKTxqb@">角度</field><value name="VALUE"><shadow type="math_number"><field name="NUM">45</field></shadow></value><next><block type="motion_turnright"><value name="DEGREES"><shadow type="math_number"><field name="NUM">15</field></shadow><block type="data_variable"><field name="VARIABLE" id="`uHpY{QU)f2/)xKTxqb@">角度</field></block></value><next><block type="motion_movesteps"><value name="STEPS"><shadow type="math_number"><field name="NUM">10</field></shadow><block type="operator_multiply"><value name="NUM1"><shadow type="math_number"><field name="NUM"></field></shadow><block type="operator_mathop"><field name="OPERATOR">sin</field><value name="NUM"><shadow type="math_number"><field name="NUM"></field></shadow><block type="data_variable"><field name="VARIABLE" id="`uHpY{QU)f2/)xKTxqb@">角度</field></block></value></block></value><value name="NUM2"><shadow type="math_number"><field name="NUM"></field></shadow><block type="data_variable"><field name="VARIABLE" id="S@|B2lCdxF?+@J|f%.)f">移动距离</field></block></value></block></value></block></next></block></next></block></statement></block></next></block>'},
-  ];
-
-  // ---------- 规则型补全模板（文档 E/V/L/C/K/M/S 类） ----------
-  // 每条: {match: 检测函数名, label, xml}
-  function wrapXml(inner) {
-    return inner;
+var LIB_ITEMS = [{"id":"lib1-m2-a","opcode":"event_whenflagclicked","libid":"LIB-001","title":"旗子点击 → 移到指定坐标","label":"M2 方案A·保留 80,0","variant":"M2","replace":0,"ops":["event_whenflagclicked","motion_gotoxy"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenflagclicked\"><next><block type=\"motion_gotoxy\"><value name=\"X\"><shadow type=\"math_number\"><field name=\"NUM\">80</field></shadow></value><value name=\"Y\"><shadow type=\"math_number\"><field name=\"NUM\">0</field></shadow></value></block></next></block>"},{"id":"lib1-m2-b","opcode":"event_whenflagclicked","libid":"LIB-001","title":"旗子点击 → 移到指定坐标","label":"M2 方案B·对齐 -80,0","variant":"M2","replace":1,"ops":["event_whenflagclicked","motion_gotoxy"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenflagclicked\"><next><block type=\"motion_gotoxy\"><value name=\"X\"><shadow type=\"math_number\"><field name=\"NUM\">-80</field></shadow></value><value name=\"Y\"><shadow type=\"math_number\"><field name=\"NUM\">0</field></shadow></value></block></next></block>"},{"id":"lib1-m3-a","opcode":"event_whenflagclicked","libid":"LIB-001","title":"旗子点击 → 移到指定坐标","label":"M3 方案A·保留 0,0","variant":"M3","replace":0,"ops":["event_whenflagclicked","motion_gotoxy"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenflagclicked\"><next><block type=\"motion_gotoxy\"><value name=\"X\"><shadow type=\"math_number\"><field name=\"NUM\">0</field></shadow></value><value name=\"Y\"><shadow type=\"math_number\"><field name=\"NUM\">0</field></shadow></value></block></next></block>"},{"id":"lib1-m3-b","opcode":"event_whenflagclicked","libid":"LIB-001","title":"旗子点击 → 移到指定坐标","label":"M3 方案B·对齐 -80,0","variant":"M3","replace":1,"ops":["event_whenflagclicked","motion_gotoxy"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenflagclicked\"><next><block type=\"motion_gotoxy\"><value name=\"X\"><shadow type=\"math_number\"><field name=\"NUM\">-80</field></shadow></value><value name=\"Y\"><shadow type=\"math_number\"><field name=\"NUM\">0</field></shadow></value></block></next></block>"},{"id":"lib2-m2-a","opcode":"event_whenflagclicked","libid":"LIB-002","title":"旗子点击 → 坐标 / 造型 / 循环播放声音","label":"M2 方案A·完整对齐模板","variant":"M2","replace":1,"ops":["event_whenflagclicked","motion_gotoxy","looks_switchcostumeto","control_forever","sound_playuntildone"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenflagclicked\"><next><block type=\"motion_gotoxy\"><value name=\"X\"><shadow type=\"math_number\"><field name=\"NUM\">0</field></shadow></value><value name=\"Y\"><shadow type=\"math_number\"><field name=\"NUM\">0</field></shadow></value><next><block type=\"looks_switchcostumeto\"><value name=\"COSTUME\"><shadow type=\"looks_costume\"><field name=\"COSTUME\">stage1</field></shadow></value><next><block type=\"control_forever\"><statement name=\"SUBSTACK\"><block type=\"sound_playuntildone\"><value name=\"SOUND_MENU\"><shadow type=\"sound_sounds_menu\"><field name=\"SOUND_MENU\">bgm</field></shadow></value></block></statement></block></next></block></next></block></next></block>"},{"id":"lib2-m2-b","opcode":"event_whenflagclicked","libid":"LIB-002","title":"旗子点击 → 坐标 / 造型 / 循环播放声音","label":"M2 方案B·结构补全 + 保留脚步声","variant":"M2","replace":0,"ops":["event_whenflagclicked","motion_gotoxy","looks_switchcostumeto","control_forever","sound_playuntildone"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenflagclicked\"><next><block type=\"motion_gotoxy\"><value name=\"X\"><shadow type=\"math_number\"><field name=\"NUM\">0</field></shadow></value><value name=\"Y\"><shadow type=\"math_number\"><field name=\"NUM\">0</field></shadow></value><next><block type=\"looks_switchcostumeto\"><value name=\"COSTUME\"><shadow type=\"looks_costume\"><field name=\"COSTUME\">stage1</field></shadow></value><next><block type=\"control_forever\"><statement name=\"SUBSTACK\"><block type=\"sound_playuntildone\"><value name=\"SOUND_MENU\"><shadow type=\"sound_sounds_menu\"><field name=\"SOUND_MENU\">脚步声</field></shadow></value></block></statement></block></next></block></next></block></next></block>"},{"id":"lib2-m2-c","opcode":"event_whenflagclicked","libid":"LIB-002","title":"旗子点击 → 坐标 / 造型 / 循环播放声音","label":"M2 方案C·仅补 gotoxy","variant":"M2","replace":0,"ops":["event_whenflagclicked","motion_gotoxy","control_forever","sound_playuntildone"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenflagclicked\"><next><block type=\"motion_gotoxy\"><value name=\"X\"><shadow type=\"math_number\"><field name=\"NUM\">0</field></shadow></value><value name=\"Y\"><shadow type=\"math_number\"><field name=\"NUM\">0</field></shadow></value><next><block type=\"control_forever\"><statement name=\"SUBSTACK\"><block type=\"sound_playuntildone\"><value name=\"SOUND_MENU\"><shadow type=\"sound_sounds_menu\"><field name=\"SOUND_MENU\">脚步声</field></shadow></value></block></statement></block></next></block></next></block>"},{"id":"lib3-m2-a","opcode":"procedures_definition","libid":"LIB-003","title":"自制栈 · 压栈函数（把入参写入 stack 列表末尾）","label":"M2 方案A·保留原参数","variant":"M2","replace":0,"ops":["procedures_definition","data_addtolist","argument_reporter_string_number"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"procedures_definition\"><next><block type=\"data_addtolist\"><field name=\"LIST\">stack</field><value name=\"ITEM\"><shadow type=\"text\"><field name=\"TEXT\"></field></shadow><block type=\"argument_reporter_string_number\"><field name=\"VALUE\">n</field></block></value></block></next></block>"},{"id":"lib3-m3-a","opcode":"procedures_definition","libid":"LIB-003","title":"自制栈 · 压栈函数（把入参写入 stack 列表末尾）","label":"M3 方案A·保留原参数","variant":"M3","replace":0,"ops":["procedures_definition","data_addtolist","argument_reporter_string_number"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"procedures_definition\"><next><block type=\"data_addtolist\"><field name=\"LIST\">stack</field><value name=\"ITEM\"><shadow type=\"text\"><field name=\"TEXT\"></field></shadow><block type=\"argument_reporter_string_number\"><field name=\"VALUE\">i</field></block></value></block></next></block>"},{"id":"lib3-m3-b","opcode":"procedures_definition","libid":"LIB-003","title":"自制栈 · 压栈函数（把入参写入 stack 列表末尾）","label":"M3 方案B·对齐模板","variant":"M3","replace":1,"ops":["procedures_definition","data_addtolist","argument_reporter_string_number"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"procedures_definition\"><next><block type=\"data_addtolist\"><field name=\"LIST\">stack</field><value name=\"ITEM\"><shadow type=\"text\"><field name=\"TEXT\"></field></shadow><block type=\"argument_reporter_string_number\"><field name=\"VALUE\">n</field></block></value></block></next></block>"},{"id":"lib4-m2-a","opcode":"procedures_definition","libid":"LIB-004","title":"自制栈 · 弹栈函数（取栈顶到 popValue 再删除栈顶）","label":"M2 方案A·保留原参数","variant":"M2","replace":0,"ops":["procedures_definition","data_setvariableto","data_itemoflist","data_deleteoflist"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"procedures_definition\"><next><block type=\"data_setvariableto\"><field name=\"VARIABLE\">popValue</field><value name=\"VALUE\"><shadow type=\"text\"><field name=\"TEXT\"></field></shadow><block type=\"data_itemoflist\"><field name=\"LIST\">stack</field><value name=\"INDEX\"><shadow type=\"math_integer\"><field name=\"NUM\">last</field></shadow></value></block></value><next><block type=\"data_deleteoflist\"><field name=\"LIST\">stack</field><value name=\"INDEX\"><shadow type=\"math_integer\"><field name=\"NUM\">last</field></shadow></value></block></next></block></next></block>"},{"id":"lib4-m3-a","opcode":"procedures_definition","libid":"LIB-004","title":"自制栈 · 弹栈函数（取栈顶到 popValue 再删除栈顶）","label":"M3 方案A·保留原参数","variant":"M3","replace":0,"ops":["procedures_definition","data_setvariableto","data_itemoflist","data_deleteoflist"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"procedures_definition\"><next><block type=\"data_setvariableto\"><field name=\"VARIABLE\">popValue</field><value name=\"VALUE\"><shadow type=\"text\"><field name=\"TEXT\"></field></shadow><block type=\"data_itemoflist\"><field name=\"LIST\">stack</field><value name=\"INDEX\"><shadow type=\"math_integer\"><field name=\"NUM\">last</field></shadow></value></block></value><next><block type=\"data_deleteoflist\"><field name=\"LIST\">stack</field><value name=\"INDEX\"><shadow type=\"math_integer\"><field name=\"NUM\">last</field></shadow></value></block></next></block></next></block>"},{"id":"lib5-m2-a","opcode":"control_start_as_clone","libid":"LIB-005","title":"图算法 · 顶点克隆体按坐标列表定位并显示","label":"M2 方案A·保留原参数","variant":"M2","replace":0,"ops":["control_start_as_clone","motion_setx","data_itemoflist","motion_sety","data_itemoflist","looks_switchcostumeto","data_lengthoflist","looks_show"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"control_start_as_clone\"><next><block type=\"motion_setx\"><value name=\"X\"><shadow type=\"math_number\"><field name=\"NUM\">10</field></shadow><block type=\"data_itemoflist\"><field name=\"LIST\">x</field><value name=\"INDEX\"><shadow type=\"math_integer\"><field name=\"NUM\">last</field></shadow></value></block></value><next><block type=\"motion_sety\"><value name=\"Y\"><shadow type=\"math_number\"><field name=\"NUM\">10</field></shadow><block type=\"data_itemoflist\"><field name=\"LIST\">y</field><value name=\"INDEX\"><shadow type=\"math_integer\"><field name=\"NUM\">last</field></shadow></value></block></value><next><block type=\"looks_switchcostumeto\"><value name=\"COSTUME\"><shadow type=\"looks_costume\"><field name=\"COSTUME\"></field></shadow><block type=\"data_lengthoflist\"><field name=\"LIST\">x</field></block></value><next><block type=\"looks_show\"></block></next></block></next></block></next></block></next></block>"},{"id":"lib5-m3-a","opcode":"control_start_as_clone","libid":"LIB-005","title":"图算法 · 顶点克隆体按坐标列表定位并显示","label":"M3 方案A·保留原参数","variant":"M3","replace":0,"ops":["control_start_as_clone","motion_setx","data_itemoflist","motion_sety","data_itemoflist","looks_switchcostumeto","data_lengthoflist","looks_show"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"control_start_as_clone\"><next><block type=\"motion_setx\"><value name=\"X\"><shadow type=\"math_number\"><field name=\"NUM\">10</field></shadow><block type=\"data_itemoflist\"><field name=\"LIST\">x</field><value name=\"INDEX\"><shadow type=\"math_integer\"><field name=\"NUM\">last</field></shadow></value></block></value><next><block type=\"motion_sety\"><value name=\"Y\"><shadow type=\"math_number\"><field name=\"NUM\">10</field></shadow><block type=\"data_itemoflist\"><field name=\"LIST\">y</field><value name=\"INDEX\"><shadow type=\"math_integer\"><field name=\"NUM\">last</field></shadow></value></block></value><next><block type=\"looks_switchcostumeto\"><value name=\"COSTUME\"><shadow type=\"looks_costume\"><field name=\"COSTUME\"></field></shadow><block type=\"data_lengthoflist\"><field name=\"LIST\">x</field></block></value><next><block type=\"looks_show\"></block></next></block></next></block></next></block></next></block>"},{"id":"lib6-m2-a","opcode":"event_whenbroadcastreceived","libid":"LIB-006","title":"图算法 · 收到\"初始化\"广播后统一缩小并隐藏","label":"M2 方案A·保留原参数","variant":"M2","replace":0,"ops":["event_whenbroadcastreceived","looks_setsizeto","looks_hide"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenbroadcastreceived\"><field name=\"BROADCAST_OPTION\">初始化</field><next><block type=\"looks_setsizeto\"><value name=\"SIZE\"><shadow type=\"math_number\"><field name=\"NUM\">5</field></shadow></value><next><block type=\"looks_hide\"></block></next></block></next></block>"},{"id":"lib6-m3-a","opcode":"event_whenbroadcastreceived","libid":"LIB-006","title":"图算法 · 收到\"初始化\"广播后统一缩小并隐藏","label":"M3 方案A·保留原参数","variant":"M3","replace":0,"ops":["event_whenbroadcastreceived","looks_setsizeto","looks_hide"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenbroadcastreceived\"><field name=\"BROADCAST_OPTION\">初始化</field><next><block type=\"looks_setsizeto\"><value name=\"SIZE\"><shadow type=\"math_number\"><field name=\"NUM\">5</field></shadow></value><next><block type=\"looks_hide\"></block></next></block></next></block>"},{"id":"lib7-m2-a","opcode":"event_whenbroadcastreceived","libid":"LIB-007","title":"图算法 · 初始化时依次清空坐标与邻接矩阵","label":"M2 方案A·保留原参数","variant":"M2","replace":0,"ops":["event_whenbroadcastreceived","looks_hide","data_deleteoflist","data_deleteoflist","data_deleteoflist"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenbroadcastreceived\"><field name=\"BROADCAST_OPTION\">初始化</field><next><block type=\"looks_hide\"><next><block type=\"data_deleteoflist\"><field name=\"LIST\">x</field><value name=\"INDEX\"><shadow type=\"math_integer\"><field name=\"NUM\">all</field></shadow></value><next><block type=\"data_deleteoflist\"><field name=\"LIST\">y</field><value name=\"INDEX\"><shadow type=\"math_integer\"><field name=\"NUM\">all</field></shadow></value><next><block type=\"data_deleteoflist\"><field name=\"LIST\">邻接矩阵</field><value name=\"INDEX\"><shadow type=\"math_integer\"><field name=\"NUM\">all</field></shadow></value></block></next></block></next></block></next></block></next></block>"},{"id":"lib7-m3-a","opcode":"event_whenbroadcastreceived","libid":"LIB-007","title":"图算法 · 初始化时依次清空坐标与邻接矩阵","label":"M3 方案A·保留原参数","variant":"M3","replace":0,"ops":["event_whenbroadcastreceived","looks_hide","data_deleteoflist","data_deleteoflist","data_deleteoflist"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenbroadcastreceived\"><field name=\"BROADCAST_OPTION\">初始化</field><next><block type=\"looks_hide\"><next><block type=\"data_deleteoflist\"><field name=\"LIST\">x</field><value name=\"INDEX\"><shadow type=\"math_integer\"><field name=\"NUM\">all</field></shadow></value><next><block type=\"data_deleteoflist\"><field name=\"LIST\">y</field><value name=\"INDEX\"><shadow type=\"math_integer\"><field name=\"NUM\">all</field></shadow></value><next><block type=\"data_deleteoflist\"><field name=\"LIST\">邻接矩阵</field><value name=\"INDEX\"><shadow type=\"math_integer\"><field name=\"NUM\">all</field></shadow></value></block></next></block></next></block></next></block></next></block>"},{"id":"lib8-m2-a","opcode":"event_whenbroadcastreceived","libid":"LIB-008","title":"接收广播 → 切换到指定造型","label":"M2 方案A·保留原参数","variant":"M2","replace":0,"ops":["event_whenbroadcastreceived","looks_switchcostumeto"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenbroadcastreceived\"><field name=\"BROADCAST_OPTION\">是欧拉图</field><next><block type=\"looks_switchcostumeto\"><value name=\"COSTUME\"><shadow type=\"looks_costume\"><field name=\"COSTUME\">yes</field></shadow></value></block></next></block>"},{"id":"lib8-m2-b","opcode":"event_whenbroadcastreceived","libid":"LIB-008","title":"接收广播 → 切换到指定造型","label":"M2 方案B·对齐模板","variant":"M2","replace":1,"ops":["event_whenbroadcastreceived","looks_switchcostumeto"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenbroadcastreceived\"><field name=\"BROADCAST_OPTION\">当角色被双击时</field><next><block type=\"looks_switchcostumeto\"><value name=\"COSTUME\"><shadow type=\"looks_costume\"><field name=\"COSTUME\">opened</field></shadow></value></block></next></block>"},{"id":"lib8-m3-a","opcode":"event_whenbroadcastreceived","libid":"LIB-008","title":"接收广播 → 切换到指定造型","label":"M3 方案A·保留原参数","variant":"M3","replace":0,"ops":["event_whenbroadcastreceived","looks_switchcostumeto"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenbroadcastreceived\"><field name=\"BROADCAST_OPTION\">是哈密顿图</field><next><block type=\"looks_switchcostumeto\"><value name=\"COSTUME\"><shadow type=\"looks_costume\"><field name=\"COSTUME\">yes</field></shadow></value></block></next></block>"},{"id":"lib8-m3-b","opcode":"event_whenbroadcastreceived","libid":"LIB-008","title":"接收广播 → 切换到指定造型","label":"M3 方案B·对齐模板","variant":"M3","replace":1,"ops":["event_whenbroadcastreceived","looks_switchcostumeto"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenbroadcastreceived\"><field name=\"BROADCAST_OPTION\">当角色被双击时</field><next><block type=\"looks_switchcostumeto\"><value name=\"COSTUME\"><shadow type=\"looks_costume\"><field name=\"COSTUME\">opened</field></shadow></value></block></next></block>"},{"id":"lib9-m2-a","opcode":"procedures_definition","libid":"LIB-009","title":"自定义函数 · 两数取大（if-else 写回 retVal）","label":"M2 方案A·保留原参数","variant":"M2","replace":0,"ops":["procedures_definition","control_if_else","operator_gt","argument_reporter_string_number","argument_reporter_string_number","data_setvariableto","argument_reporter_string_number","data_setvariableto","argument_reporter_string_number"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"procedures_definition\"><next><block type=\"control_if_else\"><value name=\"CONDITION\"><block type=\"operator_gt\"><value name=\"OPERAND1\"><shadow type=\"text\"><field name=\"TEXT\"></field></shadow><block type=\"argument_reporter_string_number\"><field name=\"VALUE\">a</field></block></value><value name=\"OPERAND2\"><shadow type=\"text\"><field name=\"TEXT\"></field></shadow><block type=\"argument_reporter_string_number\"><field name=\"VALUE\">b</field></block></value></block></value><statement name=\"SUBSTACK\"><block type=\"data_setvariableto\"><field name=\"VARIABLE\">retVal</field><value name=\"VALUE\"><shadow type=\"text\"><field name=\"TEXT\"></field></shadow><block type=\"argument_reporter_string_number\"><field name=\"VALUE\">a</field></block></value></block></statement><statement name=\"SUBSTACK2\"><block type=\"data_setvariableto\"><field name=\"VARIABLE\">retVal</field><value name=\"VALUE\"><shadow type=\"text\"><field name=\"TEXT\"></field></shadow><block type=\"argument_reporter_string_number\"><field name=\"VALUE\">b</field></block></value></block></statement></block></next></block>"},{"id":"lib9-m3-a","opcode":"procedures_definition","libid":"LIB-009","title":"自定义函数 · 两数取大（if-else 写回 retVal）","label":"M3 方案A·保留原参数","variant":"M3","replace":0,"ops":["procedures_definition","control_if_else","operator_gt","argument_reporter_string_number","argument_reporter_string_number","data_setvariableto","argument_reporter_string_number","data_setvariableto","argument_reporter_string_number"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"procedures_definition\"><next><block type=\"control_if_else\"><value name=\"CONDITION\"><block type=\"operator_gt\"><value name=\"OPERAND1\"><shadow type=\"text\"><field name=\"TEXT\"></field></shadow><block type=\"argument_reporter_string_number\"><field name=\"VALUE\">a</field></block></value><value name=\"OPERAND2\"><shadow type=\"text\"><field name=\"TEXT\"></field></shadow><block type=\"argument_reporter_string_number\"><field name=\"VALUE\">b</field></block></value></block></value><statement name=\"SUBSTACK\"><block type=\"data_setvariableto\"><field name=\"VARIABLE\">-retVal</field><value name=\"VALUE\"><shadow type=\"text\"><field name=\"TEXT\"></field></shadow><block type=\"argument_reporter_string_number\"><field name=\"VALUE\">a</field></block></value></block></statement><statement name=\"SUBSTACK2\"><block type=\"data_setvariableto\"><field name=\"VARIABLE\">-retVal</field><value name=\"VALUE\"><shadow type=\"text\"><field name=\"TEXT\"></field></shadow><block type=\"argument_reporter_string_number\"><field name=\"VALUE\">b</field></block></value></block></statement></block></next></block>"},{"id":"lib9-m3-b","opcode":"procedures_definition","libid":"LIB-009","title":"自定义函数 · 两数取大（if-else 写回 retVal）","label":"M3 方案B·对齐模板","variant":"M3","replace":1,"ops":["procedures_definition","control_if_else","operator_gt","argument_reporter_string_number","argument_reporter_string_number","data_setvariableto","argument_reporter_string_number","data_setvariableto","argument_reporter_string_number"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"procedures_definition\"><next><block type=\"control_if_else\"><value name=\"CONDITION\"><block type=\"operator_gt\"><value name=\"OPERAND1\"><shadow type=\"text\"><field name=\"TEXT\"></field></shadow><block type=\"argument_reporter_string_number\"><field name=\"VALUE\">a</field></block></value><value name=\"OPERAND2\"><shadow type=\"text\"><field name=\"TEXT\"></field></shadow><block type=\"argument_reporter_string_number\"><field name=\"VALUE\">b</field></block></value></block></value><statement name=\"SUBSTACK\"><block type=\"data_setvariableto\"><field name=\"VARIABLE\">retVal</field><value name=\"VALUE\"><shadow type=\"text\"><field name=\"TEXT\"></field></shadow><block type=\"argument_reporter_string_number\"><field name=\"VALUE\">a</field></block></value></block></statement><statement name=\"SUBSTACK2\"><block type=\"data_setvariableto\"><field name=\"VARIABLE\">retVal</field><value name=\"VALUE\"><shadow type=\"text\"><field name=\"TEXT\"></field></shadow><block type=\"argument_reporter_string_number\"><field name=\"VALUE\">b</field></block></value></block></statement></block></next></block>"},{"id":"lib10-m2-a","opcode":"procedures_definition","libid":"LIB-010","title":"自定义函数 · 累乘求幂（retVal = x ^ y）","label":"M2 方案A·保留原参数","variant":"M2","replace":0,"ops":["procedures_definition","data_setvariableto","data_setvariableto","control_repeat","argument_reporter_string_number","data_setvariableto","operator_multiply","data_variable","data_variable","data_changevariableby"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"procedures_definition\"><next><block type=\"data_setvariableto\"><field name=\"VARIABLE\">retVal</field><value name=\"VALUE\"><shadow type=\"text\"><field name=\"TEXT\">1</field></shadow></value><next><block type=\"data_setvariableto\"><field name=\"VARIABLE\">i</field><value name=\"VALUE\"><shadow type=\"text\"><field name=\"TEXT\">1</field></shadow></value><next><block type=\"control_repeat\"><value name=\"TIMES\"><shadow type=\"math_whole_number\"><field name=\"NUM\">10</field></shadow><block type=\"argument_reporter_string_number\"><field name=\"VALUE\">n</field></block></value><statement name=\"SUBSTACK\"><block type=\"data_setvariableto\"><field name=\"VARIABLE\">retVal</field><value name=\"VALUE\"><shadow type=\"text\"><field name=\"TEXT\"></field></shadow><block type=\"operator_multiply\"><value name=\"NUM1\"><shadow type=\"math_number\"><field name=\"NUM\">10</field></shadow><block type=\"data_variable\"><field name=\"VARIABLE\">retVal</field></block></value><value name=\"NUM2\"><shadow type=\"math_number\"><field name=\"NUM\">10</field></shadow><block type=\"data_variable\"><field name=\"VARIABLE\">i</field></block></value></block></value><next><block type=\"data_changevariableby\"><field name=\"VARIABLE\">i</field><value name=\"VALUE\"><shadow type=\"math_number\"><field name=\"NUM\">1</field></shadow></value></block></next></block></statement></block></next></block></next></block></next></block>"},{"id":"lib10-m3-a","opcode":"procedures_definition","libid":"LIB-010","title":"自定义函数 · 累乘求幂（retVal = x ^ y）","label":"M3 方案A·保留原参数","variant":"M3","replace":0,"ops":["procedures_definition","data_setvariableto","data_setvariableto","control_repeat","argument_reporter_string_number","data_setvariableto","operator_multiply","data_variable","data_variable","data_changevariableby"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"procedures_definition\"><next><block type=\"data_setvariableto\"><field name=\"VARIABLE\">res</field><value name=\"VALUE\"><shadow type=\"text\"><field name=\"TEXT\">1</field></shadow></value><next><block type=\"data_setvariableto\"><field name=\"VARIABLE\">i</field><value name=\"VALUE\"><shadow type=\"text\"><field name=\"TEXT\">1</field></shadow></value><next><block type=\"control_repeat\"><value name=\"TIMES\"><shadow type=\"math_whole_number\"><field name=\"NUM\">10</field></shadow><block type=\"argument_reporter_string_number\"><field name=\"VALUE\">n</field></block></value><statement name=\"SUBSTACK\"><block type=\"data_setvariableto\"><field name=\"VARIABLE\">res</field><value name=\"VALUE\"><shadow type=\"text\"><field name=\"TEXT\"></field></shadow><block type=\"operator_multiply\"><value name=\"NUM1\"><shadow type=\"math_number\"><field name=\"NUM\">10</field></shadow><block type=\"data_variable\"><field name=\"VARIABLE\">res</field></block></value><value name=\"NUM2\"><shadow type=\"math_number\"><field name=\"NUM\">10</field></shadow><block type=\"data_variable\"><field name=\"VARIABLE\">i</field></block></value></block></value><next><block type=\"data_changevariableby\"><field name=\"VARIABLE\">i</field><value name=\"VALUE\"><shadow type=\"math_number\"><field name=\"NUM\">1</field></shadow></value></block></next></block></statement></block></next></block></next></block></next></block>"},{"id":"lib10-m3-b","opcode":"procedures_definition","libid":"LIB-010","title":"自定义函数 · 累乘求幂（retVal = x ^ y）","label":"M3 方案B·对齐模板","variant":"M3","replace":1,"ops":["procedures_definition","data_setvariableto","data_setvariableto","control_repeat","argument_reporter_string_number","data_setvariableto","operator_multiply","data_variable","data_variable","data_changevariableby"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"procedures_definition\"><next><block type=\"data_setvariableto\"><field name=\"VARIABLE\">retVal</field><value name=\"VALUE\"><shadow type=\"text\"><field name=\"TEXT\">1</field></shadow></value><next><block type=\"data_setvariableto\"><field name=\"VARIABLE\">i</field><value name=\"VALUE\"><shadow type=\"text\"><field name=\"TEXT\">1</field></shadow></value><next><block type=\"control_repeat\"><value name=\"TIMES\"><shadow type=\"math_whole_number\"><field name=\"NUM\">10</field></shadow><block type=\"argument_reporter_string_number\"><field name=\"VALUE\">n</field></block></value><statement name=\"SUBSTACK\"><block type=\"data_setvariableto\"><field name=\"VARIABLE\">retVal</field><value name=\"VALUE\"><shadow type=\"text\"><field name=\"TEXT\"></field></shadow><block type=\"operator_multiply\"><value name=\"NUM1\"><shadow type=\"math_number\"><field name=\"NUM\">10</field></shadow><block type=\"data_variable\"><field name=\"VARIABLE\">retVal</field></block></value><value name=\"NUM2\"><shadow type=\"math_number\"><field name=\"NUM\">10</field></shadow><block type=\"data_variable\"><field name=\"VARIABLE\">i</field></block></value></block></value><next><block type=\"data_changevariableby\"><field name=\"VARIABLE\">i</field><value name=\"VALUE\"><shadow type=\"math_number\"><field name=\"NUM\">1</field></shadow></value></block></next></block></statement></block></next></block></next></block></next></block>"},{"id":"lib11-m2-a","opcode":"event_whenflagclicked","libid":"LIB-011","title":"主程序入口 · 调用函数后说出返回变量","label":"M2 方案A·保留原参数","variant":"M2","replace":0,"ops":["event_whenflagclicked","procedures_call","looks_say","data_variable"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenflagclicked\"><next><block type=\"procedures_call\"><next><block type=\"looks_say\"><value name=\"MESSAGE\"><shadow type=\"text\"><field name=\"TEXT\"></field></shadow><block type=\"data_variable\"><field name=\"VARIABLE\">retVal</field></block></value></block></next></block></next></block>"},{"id":"lib11-m3-a","opcode":"event_whenflagclicked","libid":"LIB-011","title":"主程序入口 · 调用函数后说出返回变量","label":"M3 方案A·保留原参数","variant":"M3","replace":0,"ops":["event_whenflagclicked","procedures_call","looks_say","data_variable"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenflagclicked\"><next><block type=\"procedures_call\"><next><block type=\"looks_say\"><value name=\"MESSAGE\"><shadow type=\"text\"><field name=\"TEXT\"></field></shadow><block type=\"data_variable\"><field name=\"VARIABLE\">retVal</field></block></value></block></next></block></next></block>"},{"id":"lib12-m2-a","opcode":"procedures_definition","libid":"LIB-012","title":"随机数据准备 · 清空列表后按次数追加随机数","label":"M2 方案A·保留原参数","variant":"M2","replace":0,"ops":["procedures_definition","data_deleteoflist","control_repeat","argument_reporter_string_number","data_addtolist","operator_random"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"procedures_definition\"><next><block type=\"data_deleteoflist\"><field name=\"LIST\">随机数</field><value name=\"INDEX\"><shadow type=\"math_integer\"><field name=\"NUM\">all</field></shadow></value><next><block type=\"control_repeat\"><value name=\"TIMES\"><shadow type=\"math_whole_number\"><field name=\"NUM\">10</field></shadow><block type=\"argument_reporter_string_number\"><field name=\"VALUE\">n</field></block></value><statement name=\"SUBSTACK\"><block type=\"data_addtolist\"><field name=\"LIST\">随机数</field><value name=\"ITEM\"><shadow type=\"text\"><field name=\"TEXT\"></field></shadow><block type=\"operator_random\"><value name=\"FROM\"><shadow type=\"math_number\"><field name=\"NUM\">-10</field></shadow></value><value name=\"TO\"><shadow type=\"math_number\"><field name=\"NUM\">10</field></shadow></value></block></value></block></statement></block></next></block></next></block>"},{"id":"lib12-m2-b","opcode":"procedures_definition","libid":"LIB-012","title":"随机数据准备 · 清空列表后按次数追加随机数","label":"M2 方案B·对齐模板","variant":"M2","replace":1,"ops":["procedures_definition","data_deleteoflist","control_repeat","argument_reporter_string_number","data_addtolist","operator_random"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"procedures_definition\"><next><block type=\"data_deleteoflist\"><field name=\"LIST\">随机数</field><value name=\"INDEX\"><shadow type=\"math_integer\"><field name=\"NUM\">all</field></shadow></value><next><block type=\"control_repeat\"><value name=\"TIMES\"><shadow type=\"math_whole_number\"><field name=\"NUM\">10</field></shadow><block type=\"argument_reporter_string_number\"><field name=\"VALUE\">n</field></block></value><statement name=\"SUBSTACK\"><block type=\"data_addtolist\"><field name=\"LIST\">随机数</field><value name=\"ITEM\"><shadow type=\"text\"><field name=\"TEXT\"></field></shadow><block type=\"operator_random\"><value name=\"FROM\"><shadow type=\"math_number\"><field name=\"NUM\">1</field></shadow></value><value name=\"TO\"><shadow type=\"math_number\"><field name=\"NUM\">200</field></shadow></value></block></value></block></statement></block></next></block></next></block>"},{"id":"lib12-m3-a","opcode":"procedures_definition","libid":"LIB-012","title":"随机数据准备 · 清空列表后按次数追加随机数","label":"M3 方案A·保留原参数","variant":"M3","replace":0,"ops":["procedures_definition","data_deleteoflist","control_repeat","argument_reporter_string_number","data_addtolist","operator_random"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"procedures_definition\"><next><block type=\"data_deleteoflist\"><field name=\"LIST\">随机数</field><value name=\"INDEX\"><shadow type=\"math_integer\"><field name=\"NUM\">all</field></shadow></value><next><block type=\"control_repeat\"><value name=\"TIMES\"><shadow type=\"math_whole_number\"><field name=\"NUM\">10</field></shadow><block type=\"argument_reporter_string_number\"><field name=\"VALUE\">n</field></block></value><statement name=\"SUBSTACK\"><block type=\"data_addtolist\"><field name=\"LIST\">随机数</field><value name=\"ITEM\"><shadow type=\"text\"><field name=\"TEXT\"></field></shadow><block type=\"operator_random\"><value name=\"FROM\"><shadow type=\"math_number\"><field name=\"NUM\">-10</field></shadow></value><value name=\"TO\"><shadow type=\"math_number\"><field name=\"NUM\">10</field></shadow></value></block></value></block></statement></block></next></block></next></block>"},{"id":"lib12-m3-b","opcode":"procedures_definition","libid":"LIB-012","title":"随机数据准备 · 清空列表后按次数追加随机数","label":"M3 方案B·对齐模板","variant":"M3","replace":1,"ops":["procedures_definition","data_deleteoflist","control_repeat","argument_reporter_string_number","data_addtolist","operator_random"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"procedures_definition\"><next><block type=\"data_deleteoflist\"><field name=\"LIST\">随机数</field><value name=\"INDEX\"><shadow type=\"math_integer\"><field name=\"NUM\">all</field></shadow></value><next><block type=\"control_repeat\"><value name=\"TIMES\"><shadow type=\"math_whole_number\"><field name=\"NUM\">10</field></shadow><block type=\"argument_reporter_string_number\"><field name=\"VALUE\">n</field></block></value><statement name=\"SUBSTACK\"><block type=\"data_addtolist\"><field name=\"LIST\">随机数</field><value name=\"ITEM\"><shadow type=\"text\"><field name=\"TEXT\"></field></shadow><block type=\"operator_random\"><value name=\"FROM\"><shadow type=\"math_number\"><field name=\"NUM\">1</field></shadow></value><value name=\"TO\"><shadow type=\"math_number\"><field name=\"NUM\">200</field></shadow></value></block></value></block></statement></block></next></block></next></block>"},{"id":"lib13-m2-a","opcode":"event_whenflagclicked","libid":"LIB-013","title":"旗子点击 → 隐藏自己（作品复位壳）","label":"M2 方案A·保留原参数","variant":"M2","replace":0,"ops":["event_whenflagclicked","looks_hide"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenflagclicked\"><next><block type=\"looks_hide\"></block></next></block>"},{"id":"lib13-m3-a","opcode":"event_whenflagclicked","libid":"LIB-013","title":"旗子点击 → 隐藏自己（作品复位壳）","label":"M3 方案A·保留原参数","variant":"M3","replace":0,"ops":["event_whenflagclicked","looks_hide"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenflagclicked\"><next><block type=\"looks_hide\"></block></next></block>"},{"id":"lib14-m2-a","opcode":"event_whenbroadcastreceived","libid":"LIB-014","title":"接收广播 → 隐藏自己（关卡收尾块）","label":"M2 方案A·保留原参数","variant":"M2","replace":0,"ops":["event_whenbroadcastreceived","looks_hide"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenbroadcastreceived\"><field name=\"BROADCAST_OPTION\" id=\"C[Zr|OHz}T7r^r7.2]mp\" variabletype=\"broadcast_msg\">对战开始</field><next><block type=\"looks_hide\"></block></next></block>"},{"id":"lib14-m2-b","opcode":"event_whenbroadcastreceived","libid":"LIB-014","title":"接收广播 → 隐藏自己（关卡收尾块）","label":"M2 方案B·对齐模板","variant":"M2","replace":1,"ops":["event_whenbroadcastreceived","looks_hide"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenbroadcastreceived\"><field name=\"BROADCAST_OPTION\" id=\"C[Zr|OHz}T7r^r7.2]mp\" variabletype=\"broadcast_msg\">回答错误</field><next><block type=\"looks_hide\"></block></next></block>"},{"id":"lib14-m3-a","opcode":"event_whenbroadcastreceived","libid":"LIB-014","title":"接收广播 → 隐藏自己（关卡收尾块）","label":"M3 方案A·保留原参数","variant":"M3","replace":0,"ops":["event_whenbroadcastreceived","looks_hide"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenbroadcastreceived\"><field name=\"BROADCAST_OPTION\" id=\"v{1/G,hve:/ICv*8M=mx\" variabletype=\"broadcast_msg\">banana</field><next><block type=\"looks_hide\"></block></next></block>"},{"id":"lib14-m3-b","opcode":"event_whenbroadcastreceived","libid":"LIB-014","title":"接收广播 → 隐藏自己（关卡收尾块）","label":"M3 方案B·对齐模板","variant":"M3","replace":1,"ops":["event_whenbroadcastreceived","looks_hide"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenbroadcastreceived\"><field name=\"BROADCAST_OPTION\" id=\"v{1/G,hve:/ICv*8M=mx\" variabletype=\"broadcast_msg\">回答错误</field><next><block type=\"looks_hide\"></block></next></block>"},{"id":"lib15-m2-a","opcode":"procedures_definition","libid":"LIB-015","title":"绘图自定义过程 · 角度驱动的三角函数画笔","label":"M2 方案A·保留原参数","variant":"M2","replace":0,"ops":["procedures_definition","control_repeat","data_changevariableby","motion_turnright","data_variable","motion_movesteps","operator_multiply","operator_mathop","data_variable","data_variable"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"procedures_definition\"><value name=\"custom_block\"><shadow type=\"procedures_prototype\"><mutation proccode=\"绘图\" argumentids=\"[]\" argumentnames=\"[]\" argumentdefaults=\"[]\" warp=\"false\"/></shadow></value><next><block type=\"control_repeat\"><value name=\"TIMES\"><shadow type=\"math_whole_number\"><field name=\"NUM\">180</field></shadow></value><statement name=\"SUBSTACK\"><block type=\"data_changevariableby\"><field name=\"VARIABLE\" id=\"`uHpY{QU)f2/)xKTxqb@\">角度</field><value name=\"VALUE\"><shadow type=\"math_number\"><field name=\"NUM\">45</field></shadow></value><next><block type=\"motion_turnright\"><value name=\"DEGREES\"><shadow type=\"math_number\"><field name=\"NUM\">15</field></shadow><block type=\"data_variable\"><field name=\"VARIABLE\" id=\"`uHpY{QU)f2/)xKTxqb@\">角度</field></block></value><next><block type=\"motion_movesteps\"><value name=\"STEPS\"><shadow type=\"math_number\"><field name=\"NUM\">10</field></shadow><block type=\"operator_multiply\"><value name=\"NUM1\"><shadow type=\"math_number\"><field name=\"NUM\"></field></shadow><block type=\"operator_mathop\"><field name=\"OPERATOR\">tan</field><value name=\"NUM\"><shadow type=\"math_number\"><field name=\"NUM\"></field></shadow><block type=\"data_variable\"><field name=\"VARIABLE\" id=\"`uHpY{QU)f2/)xKTxqb@\">角度</field></block></value></block></value><value name=\"NUM2\"><shadow type=\"math_number\"><field name=\"NUM\"></field></shadow><block type=\"data_variable\"><field name=\"VARIABLE\" id=\"S@|B2lCdxF?+@J|f%.)f\">移动距离</field></block></value></block></value></block></next></block></next></block></statement></block></next></block>"},{"id":"lib15-m2-b","opcode":"procedures_definition","libid":"LIB-015","title":"绘图自定义过程 · 角度驱动的三角函数画笔","label":"M2 方案B·对齐模板","variant":"M2","replace":1,"ops":["procedures_definition","control_repeat","data_changevariableby","motion_turnright","data_variable","motion_movesteps","operator_multiply","operator_mathop","data_variable","data_variable"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"procedures_definition\"><value name=\"custom_block\"><shadow type=\"procedures_prototype\"><mutation proccode=\"绘图\" argumentids=\"[]\" argumentnames=\"[]\" argumentdefaults=\"[]\" warp=\"false\"/></shadow></value><next><block type=\"control_repeat\"><value name=\"TIMES\"><shadow type=\"math_whole_number\"><field name=\"NUM\">180</field></shadow></value><statement name=\"SUBSTACK\"><block type=\"data_changevariableby\"><field name=\"VARIABLE\" id=\"`uHpY{QU)f2/)xKTxqb@\">角度</field><value name=\"VALUE\"><shadow type=\"math_number\"><field name=\"NUM\">45</field></shadow></value><next><block type=\"motion_turnright\"><value name=\"DEGREES\"><shadow type=\"math_number\"><field name=\"NUM\">15</field></shadow><block type=\"data_variable\"><field name=\"VARIABLE\" id=\"`uHpY{QU)f2/)xKTxqb@\">角度</field></block></value><next><block type=\"motion_movesteps\"><value name=\"STEPS\"><shadow type=\"math_number\"><field name=\"NUM\">10</field></shadow><block type=\"operator_multiply\"><value name=\"NUM1\"><shadow type=\"math_number\"><field name=\"NUM\"></field></shadow><block type=\"operator_mathop\"><field name=\"OPERATOR\">sin</field><value name=\"NUM\"><shadow type=\"math_number\"><field name=\"NUM\"></field></shadow><block type=\"data_variable\"><field name=\"VARIABLE\" id=\"`uHpY{QU)f2/)xKTxqb@\">角度</field></block></value></block></value><value name=\"NUM2\"><shadow type=\"math_number\"><field name=\"NUM\"></field></shadow><block type=\"data_variable\"><field name=\"VARIABLE\" id=\"S@|B2lCdxF?+@J|f%.)f\">移动距离</field></block></value></block></value></block></next></block></next></block></statement></block></next></block>"},{"id":"lib15-m3-a","opcode":"procedures_definition","libid":"LIB-015","title":"绘图自定义过程 · 角度驱动的三角函数画笔","label":"M3 方案A·保留原参数","variant":"M3","replace":0,"ops":["procedures_definition","control_repeat","data_changevariableby","motion_turnright","data_variable","motion_movesteps","operator_multiply","operator_mathop","data_variable","data_variable"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"procedures_definition\"><value name=\"custom_block\"><shadow type=\"procedures_prototype\"><mutation proccode=\"绘图\" argumentids=\"[]\" argumentnames=\"[]\" argumentdefaults=\"[]\" warp=\"false\"/></shadow></value><next><block type=\"control_repeat\"><value name=\"TIMES\"><shadow type=\"math_whole_number\"><field name=\"NUM\">180</field></shadow></value><statement name=\"SUBSTACK\"><block type=\"data_changevariableby\"><field name=\"VARIABLE\" id=\"`uHpY{QU)f2/)xKTxqb@\">角度</field><value name=\"VALUE\"><shadow type=\"math_number\"><field name=\"NUM\">45</field></shadow></value><next><block type=\"motion_turnright\"><value name=\"DEGREES\"><shadow type=\"math_number\"><field name=\"NUM\">15</field></shadow><block type=\"data_variable\"><field name=\"VARIABLE\" id=\"`uHpY{QU)f2/)xKTxqb@\">角度</field></block></value><next><block type=\"motion_movesteps\"><value name=\"STEPS\"><shadow type=\"math_number\"><field name=\"NUM\">10</field></shadow><block type=\"operator_multiply\"><value name=\"NUM1\"><shadow type=\"math_number\"><field name=\"NUM\"></field></shadow><block type=\"operator_mathop\"><field name=\"OPERATOR\">cos</field><value name=\"NUM\"><shadow type=\"math_number\"><field name=\"NUM\"></field></shadow><block type=\"data_variable\"><field name=\"VARIABLE\" id=\"`uHpY{QU)f2/)xKTxqb@\">角度</field></block></value></block></value><value name=\"NUM2\"><shadow type=\"math_number\"><field name=\"NUM\"></field></shadow><block type=\"data_variable\"><field name=\"VARIABLE\" id=\"S@|B2lCdxF?+@J|f%.)f\">移动距离</field></block></value></block></value></block></next></block></next></block></statement></block></next></block>"},{"id":"lib15-m3-b","opcode":"procedures_definition","libid":"LIB-015","title":"绘图自定义过程 · 角度驱动的三角函数画笔","label":"M3 方案B·对齐模板","variant":"M3","replace":1,"ops":["procedures_definition","control_repeat","data_changevariableby","motion_turnright","data_variable","motion_movesteps","operator_multiply","operator_mathop","data_variable","data_variable"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"procedures_definition\"><value name=\"custom_block\"><shadow type=\"procedures_prototype\"><mutation proccode=\"绘图\" argumentids=\"[]\" argumentnames=\"[]\" argumentdefaults=\"[]\" warp=\"false\"/></shadow></value><next><block type=\"control_repeat\"><value name=\"TIMES\"><shadow type=\"math_whole_number\"><field name=\"NUM\">180</field></shadow></value><statement name=\"SUBSTACK\"><block type=\"data_changevariableby\"><field name=\"VARIABLE\" id=\"`uHpY{QU)f2/)xKTxqb@\">角度</field><value name=\"VALUE\"><shadow type=\"math_number\"><field name=\"NUM\">45</field></shadow></value><next><block type=\"motion_turnright\"><value name=\"DEGREES\"><shadow type=\"math_number\"><field name=\"NUM\">15</field></shadow><block type=\"data_variable\"><field name=\"VARIABLE\" id=\"`uHpY{QU)f2/)xKTxqb@\">角度</field></block></value><next><block type=\"motion_movesteps\"><value name=\"STEPS\"><shadow type=\"math_number\"><field name=\"NUM\">10</field></shadow><block type=\"operator_multiply\"><value name=\"NUM1\"><shadow type=\"math_number\"><field name=\"NUM\"></field></shadow><block type=\"operator_mathop\"><field name=\"OPERATOR\">sin</field><value name=\"NUM\"><shadow type=\"math_number\"><field name=\"NUM\"></field></shadow><block type=\"data_variable\"><field name=\"VARIABLE\" id=\"`uHpY{QU)f2/)xKTxqb@\">角度</field></block></value></block></value><value name=\"NUM2\"><shadow type=\"math_number\"><field name=\"NUM\"></field></shadow><block type=\"data_variable\"><field name=\"VARIABLE\" id=\"S@|B2lCdxF?+@J|f%.)f\">移动距离</field></block></value></block></value></block></next></block></next></block></statement></block></next></block>"},{"id":"lib16-m2-a","opcode":"control_repeat","libid":"LIB-016","title":"花纹绘制循环 · 移动距离与角度双变量递增","label":"M2 方案A·保留原参数","variant":"M2","replace":0,"ops":["control_repeat","motion_movesteps","data_variable","motion_turnright","data_variable","data_changevariableby","data_changevariableby","operator_mathop","data_variable"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"control_repeat\"><value name=\"TIMES\"><shadow type=\"math_whole_number\"><field name=\"NUM\">400</field></shadow></value><statement name=\"SUBSTACK\"><block type=\"motion_movesteps\"><value name=\"STEPS\"><shadow type=\"math_number\"><field name=\"NUM\">10</field></shadow><block type=\"data_variable\"><field name=\"VARIABLE\" id=\"S@|B2lCdxF?+@J|f%.)f\">移动距离</field></block></value><next><block type=\"motion_turnright\"><value name=\"DEGREES\"><shadow type=\"math_number\"><field name=\"NUM\">15</field></shadow><block type=\"data_variable\"><field name=\"VARIABLE\" id=\"`uHpY{QU)f2/)xKTxqb@\">角度</field></block></value><next><block type=\"data_changevariableby\"><field name=\"VARIABLE\" id=\"`uHpY{QU)f2/)xKTxqb@\">角度</field><value name=\"VALUE\"><shadow type=\"math_number\"><field name=\"NUM\">5</field></shadow></value><next><block type=\"data_changevariableby\"><field name=\"VARIABLE\" id=\"S@|B2lCdxF?+@J|f%.)f\">移动距离</field><value name=\"VALUE\"><shadow type=\"math_number\"><field name=\"NUM\">10</field></shadow><block type=\"operator_mathop\"><field name=\"OPERATOR\">atan</field><value name=\"NUM\"><shadow type=\"math_number\"><field name=\"NUM\">60</field></shadow><block type=\"data_variable\"><field name=\"VARIABLE\" id=\"`uHpY{QU)f2/)xKTxqb@\">角度</field></block></value></block></value></block></next></block></next></block></next></block></statement></block>"},{"id":"lib16-m3-a","opcode":"control_repeat","libid":"LIB-016","title":"花纹绘制循环 · 移动距离与角度双变量递增","label":"M3 方案A·保留原参数","variant":"M3","replace":0,"ops":["control_repeat","motion_movesteps","data_variable","motion_turnright","data_variable","data_changevariableby","data_changevariableby","operator_mathop","data_variable"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"control_repeat\"><value name=\"TIMES\"><shadow type=\"math_whole_number\"><field name=\"NUM\">400</field></shadow></value><statement name=\"SUBSTACK\"><block type=\"motion_movesteps\"><value name=\"STEPS\"><shadow type=\"math_number\"><field name=\"NUM\">10</field></shadow><block type=\"data_variable\"><field name=\"VARIABLE\" id=\"S@|B2lCdxF?+@J|f%.)f\">移动距离</field></block></value><next><block type=\"motion_turnright\"><value name=\"DEGREES\"><shadow type=\"math_number\"><field name=\"NUM\">15</field></shadow><block type=\"data_variable\"><field name=\"VARIABLE\" id=\"`uHpY{QU)f2/)xKTxqb@\">角度</field></block></value><next><block type=\"data_changevariableby\"><field name=\"VARIABLE\" id=\"`uHpY{QU)f2/)xKTxqb@\">角度</field><value name=\"VALUE\"><shadow type=\"math_number\"><field name=\"NUM\">5</field></shadow></value><next><block type=\"data_changevariableby\"><field name=\"VARIABLE\" id=\"S@|B2lCdxF?+@J|f%.)f\">移动距离</field><value name=\"VALUE\"><shadow type=\"math_number\"><field name=\"NUM\">10</field></shadow><block type=\"operator_mathop\"><field name=\"OPERATOR\">atan</field><value name=\"NUM\"><shadow type=\"math_number\"><field name=\"NUM\">60</field></shadow><block type=\"data_variable\"><field name=\"VARIABLE\" id=\"`uHpY{QU)f2/)xKTxqb@\">角度</field></block></value></block></value></block></next></block></next></block></next></block></statement></block>"},{"id":"lib17-m2-a","opcode":"event_whenkeypressed","libid":"LIB-017","title":"按键移动 + 舞台边界钳制（反向键互斥）","label":"M2 方案A·保留原参数","variant":"M2","replace":0,"ops":["event_whenkeypressed","control_repeat_until","sensing_keypressed","motion_changexby","control_if","operator_gt","motion_xposition","motion_setx"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenkeypressed\"><field name=\"KEY_OPTION\">right arrow</field><next><block type=\"control_repeat_until\"><value name=\"CONDITION\"><block type=\"sensing_keypressed\"><value name=\"KEY_OPTION\"><shadow type=\"sensing_keyoptions\"><field name=\"KEY_OPTION\">left arrow</field></shadow></value></block></value><statement name=\"SUBSTACK\"><block type=\"motion_changexby\"><value name=\"DX\"><shadow type=\"math_number\"><field name=\"NUM\">5</field></shadow></value><next><block type=\"control_if\"><value name=\"CONDITION\"><block type=\"operator_gt\"><value name=\"OPERAND1\"><shadow type=\"text\"><field name=\"TEXT\"></field></shadow><block type=\"motion_xposition\"></block></value><value name=\"OPERAND2\"><shadow type=\"text\"><field name=\"TEXT\">240</field></shadow></value></block></value><statement name=\"SUBSTACK\"><block type=\"motion_setx\"><value name=\"X\"><shadow type=\"math_number\"><field name=\"NUM\">240</field></shadow></value></block></statement></block></next></block></statement></block></next></block>"},{"id":"lib17-m2-b","opcode":"event_whenkeypressed","libid":"LIB-017","title":"按键移动 + 舞台边界钳制（反向键互斥）","label":"M2 方案B·对齐模板","variant":"M2","replace":1,"ops":["event_whenkeypressed","control_repeat_until","sensing_keypressed","motion_changexby","control_if","operator_gt","motion_xposition","motion_setx"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenkeypressed\"><field name=\"KEY_OPTION\">right arrow</field><next><block type=\"control_repeat_until\"><value name=\"CONDITION\"><block type=\"sensing_keypressed\"><value name=\"KEY_OPTION\"><shadow type=\"sensing_keyoptions\"><field name=\"KEY_OPTION\">left arrow</field></shadow></value></block></value><statement name=\"SUBSTACK\"><block type=\"motion_changexby\"><value name=\"DX\"><shadow type=\"math_number\"><field name=\"NUM\">10</field></shadow></value><next><block type=\"control_if\"><value name=\"CONDITION\"><block type=\"operator_gt\"><value name=\"OPERAND1\"><shadow type=\"text\"><field name=\"TEXT\"></field></shadow><block type=\"motion_xposition\"></block></value><value name=\"OPERAND2\"><shadow type=\"text\"><field name=\"TEXT\">240</field></shadow></value></block></value><statement name=\"SUBSTACK\"><block type=\"motion_setx\"><value name=\"X\"><shadow type=\"math_number\"><field name=\"NUM\">240</field></shadow></value></block></statement></block></next></block></statement></block></next></block>"},{"id":"lib18-m2-a","opcode":"event_whenflagclicked","libid":"LIB-018","title":"旗子点击 → 显示自己（按钮 / 道具初始登场）","label":"M2 方案A·保留原参数","variant":"M2","replace":0,"ops":["event_whenflagclicked","looks_show"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenflagclicked\"><next><block type=\"looks_show\"></block></next></block>"},{"id":"lib18-m3-a","opcode":"event_whenflagclicked","libid":"LIB-018","title":"旗子点击 → 显示自己（按钮 / 道具初始登场）","label":"M3 方案A·保留原参数","variant":"M3","replace":0,"ops":["event_whenflagclicked","looks_show"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenflagclicked\"><next><block type=\"looks_show\"></block></next></block>"},{"id":"lib19-m2-a","opcode":"event_whenflagclicked","libid":"LIB-019","title":"摄像头联动初始化三件套（开视频 → 设透明度 → 运动判断）","label":"M2 方案A·保留原参数","variant":"M2","replace":0,"ops":["event_whenflagclicked","videoSensing_videoToggle","videoSensing_setVideoTransparency","motion_gotoxy","control_forever","control_if","operator_gt","videoSensing_videoOn","motion_movesteps","operator_divide","videoSensing_videoOn","looks_nextcostume"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenflagclicked\"><next><block type=\"videoSensing_videoToggle\"><value name=\"VIDEO_STATE\"><shadow type=\"videoSensing_menu_VIDEO_STATE\"><field name=\"VIDEO_STATE\">on</field></shadow></value><next><block type=\"videoSensing_setVideoTransparency\"><value name=\"TRANSPARENCY\"><shadow type=\"math_number\"><field name=\"NUM\">50</field></shadow></value><next><block type=\"motion_gotoxy\"><value name=\"X\"><shadow type=\"math_number\"><field name=\"NUM\">0</field></shadow></value><value name=\"Y\"><shadow type=\"math_number\"><field name=\"NUM\">0</field></shadow></value><next><block type=\"control_forever\"><statement name=\"SUBSTACK\"><block type=\"control_if\"><value name=\"CONDITION\"><block type=\"operator_gt\"><value name=\"OPERAND1\"><shadow type=\"text\"><field name=\"TEXT\"></field></shadow><block type=\"videoSensing_videoOn\"><value name=\"ATTRIBUTE\"><shadow type=\"videoSensing_menu_ATTRIBUTE\"><field name=\"ATTRIBUTE\">motion</field></shadow></value><value name=\"SUBJECT\"><shadow type=\"videoSensing_menu_SUBJECT\"><field name=\"SUBJECT\">this sprite</field></shadow></value></block></value><value name=\"OPERAND2\"><shadow type=\"text\"><field name=\"TEXT\">10</field></shadow></value></block></value><statement name=\"SUBSTACK\"><block type=\"motion_movesteps\"><value name=\"STEPS\"><shadow type=\"math_number\"><field name=\"NUM\">10</field></shadow><block type=\"operator_divide\"><value name=\"NUM1\"><shadow type=\"math_number\"><field name=\"NUM\">10</field></shadow><block type=\"videoSensing_videoOn\"><value name=\"ATTRIBUTE\"><shadow type=\"videoSensing_menu_ATTRIBUTE\"><field name=\"ATTRIBUTE\">direction</field></shadow></value><value name=\"SUBJECT\"><shadow type=\"videoSensing_menu_SUBJECT\"><field name=\"SUBJECT\">this sprite</field></shadow></value></block></value><value name=\"NUM2\"><shadow type=\"math_number\"><field name=\"NUM\">10</field></shadow></value></block></value><next><block type=\"looks_nextcostume\"></block></next></block></statement></block></statement></block></next></block></next></block></next></block></next></block>"},{"id":"lib19-m2-b","opcode":"event_whenflagclicked","libid":"LIB-019","title":"摄像头联动初始化三件套（开视频 → 设透明度 → 运动判断）","label":"M2 方案B·前缀对齐模板","variant":"M2","replace":1,"ops":["event_whenflagclicked","videoSensing_videoToggle","videoSensing_setVideoTransparency","motion_gotoxy","control_forever","control_if","operator_gt","videoSensing_videoOn","motion_movesteps","operator_divide","videoSensing_videoOn","looks_nextcostume"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenflagclicked\"><next><block type=\"videoSensing_videoToggle\"><value name=\"VIDEO_STATE\"><shadow type=\"videoSensing_menu_VIDEO_STATE\"><field name=\"VIDEO_STATE\">on</field></shadow></value><next><block type=\"videoSensing_setVideoTransparency\"><value name=\"TRANSPARENCY\"><shadow type=\"math_number\"><field name=\"NUM\">20</field></shadow></value><next><block type=\"motion_gotoxy\"><value name=\"X\"><shadow type=\"math_number\"><field name=\"NUM\">0</field></shadow></value><value name=\"Y\"><shadow type=\"math_number\"><field name=\"NUM\">0</field></shadow></value><next><block type=\"control_forever\"><statement name=\"SUBSTACK\"><block type=\"control_if\"><value name=\"CONDITION\"><block type=\"operator_gt\"><value name=\"OPERAND1\"><shadow type=\"text\"><field name=\"TEXT\"></field></shadow><block type=\"videoSensing_videoOn\"><value name=\"ATTRIBUTE\"><shadow type=\"videoSensing_menu_ATTRIBUTE\"><field name=\"ATTRIBUTE\">motion</field></shadow></value><value name=\"SUBJECT\"><shadow type=\"videoSensing_menu_SUBJECT\"><field name=\"SUBJECT\">this sprite</field></shadow></value></block></value><value name=\"OPERAND2\"><shadow type=\"text\"><field name=\"TEXT\">10</field></shadow></value></block></value><statement name=\"SUBSTACK\"><block type=\"motion_movesteps\"><value name=\"STEPS\"><shadow type=\"math_number\"><field name=\"NUM\">10</field></shadow><block type=\"operator_divide\"><value name=\"NUM1\"><shadow type=\"math_number\"><field name=\"NUM\">10</field></shadow><block type=\"videoSensing_videoOn\"><value name=\"ATTRIBUTE\"><shadow type=\"videoSensing_menu_ATTRIBUTE\"><field name=\"ATTRIBUTE\">direction</field></shadow></value><value name=\"SUBJECT\"><shadow type=\"videoSensing_menu_SUBJECT\"><field name=\"SUBJECT\">this sprite</field></shadow></value></block></value><value name=\"NUM2\"><shadow type=\"math_number\"><field name=\"NUM\">10</field></shadow></value></block></value><next><block type=\"looks_nextcostume\"></block></next></block></statement></block></statement></block></next></block></next></block></next></block></next></block>"},{"id":"lib19-m3-a","opcode":"event_whenflagclicked","libid":"LIB-019","title":"摄像头联动初始化三件套（开视频 → 设透明度 → 运动判断）","label":"M3 方案A·保留原参数","variant":"M3","replace":0,"ops":["event_whenflagclicked","videoSensing_videoToggle","videoSensing_setVideoTransparency","control_if","operator_gt","videoSensing_videoOn","sound_playuntildone"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenflagclicked\"><next><block type=\"videoSensing_videoToggle\"><value name=\"VIDEO_STATE\"><shadow type=\"videoSensing_menu_VIDEO_STATE\"><field name=\"VIDEO_STATE\">on</field></shadow></value><next><block type=\"videoSensing_setVideoTransparency\"><value name=\"TRANSPARENCY\"><shadow type=\"math_number\"><field name=\"NUM\">50</field></shadow></value><next><block type=\"control_if\"><value name=\"CONDITION\"><block type=\"operator_gt\"><value name=\"OPERAND1\"><shadow type=\"text\"><field name=\"TEXT\"></field></shadow><block type=\"videoSensing_videoOn\"><value name=\"SUBJECT\"><shadow type=\"videoSensing_menu_SUBJECT\"><field name=\"SUBJECT\">this sprite</field></shadow></value><value name=\"ATTRIBUTE\"><shadow type=\"videoSensing_menu_ATTRIBUTE\"><field name=\"ATTRIBUTE\">motion</field></shadow></value></block></value><value name=\"OPERAND2\"><shadow type=\"text\"><field name=\"TEXT\">20</field></shadow></value></block></value><statement name=\"SUBSTACK\"><block type=\"sound_playuntildone\"><value name=\"SOUND_MENU\"><shadow type=\"sound_sounds_menu\"><field name=\"SOUND_MENU\">Dog1</field></shadow></value></block></statement></block></next></block></next></block></next></block>"},{"id":"lib19-m3-b","opcode":"event_whenflagclicked","libid":"LIB-019","title":"摄像头联动初始化三件套（开视频 → 设透明度 → 运动判断）","label":"M3 方案B·前缀对齐模板","variant":"M3","replace":1,"ops":["event_whenflagclicked","videoSensing_videoToggle","videoSensing_setVideoTransparency","control_if","operator_gt","videoSensing_videoOn","sound_playuntildone"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenflagclicked\"><next><block type=\"videoSensing_videoToggle\"><value name=\"VIDEO_STATE\"><shadow type=\"videoSensing_menu_VIDEO_STATE\"><field name=\"VIDEO_STATE\">on</field></shadow></value><next><block type=\"videoSensing_setVideoTransparency\"><value name=\"TRANSPARENCY\"><shadow type=\"math_number\"><field name=\"NUM\">20</field></shadow></value><next><block type=\"control_if\"><value name=\"CONDITION\"><block type=\"operator_gt\"><value name=\"OPERAND1\"><shadow type=\"text\"><field name=\"TEXT\"></field></shadow><block type=\"videoSensing_videoOn\"><value name=\"SUBJECT\"><shadow type=\"videoSensing_menu_SUBJECT\"><field name=\"SUBJECT\">this sprite</field></shadow></value><value name=\"ATTRIBUTE\"><shadow type=\"videoSensing_menu_ATTRIBUTE\"><field name=\"ATTRIBUTE\">motion</field></shadow></value></block></value><value name=\"OPERAND2\"><shadow type=\"text\"><field name=\"TEXT\">20</field></shadow></value></block></value><statement name=\"SUBSTACK\"><block type=\"sound_playuntildone\"><value name=\"SOUND_MENU\"><shadow type=\"sound_sounds_menu\"><field name=\"SOUND_MENU\">Dog1</field></shadow></value></block></statement></block></next></block></next></block></next></block>"},{"id":"lib20-m2-a","opcode":"event_whenbroadcastreceived","libid":"LIB-020","title":"接收广播 → 显示 → 切换造型（剧情角色出场壳）","label":"M2 方案A·保留原参数","variant":"M2","replace":0,"ops":["event_whenbroadcastreceived","looks_show","looks_switchcostumeto","motion_gotoxy","looks_setsizeto","looks_sayforsecs","control_repeat","motion_changexby","event_broadcast","looks_switchbackdropto"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenbroadcastreceived\"><field name=\"BROADCAST_OPTION\" id=\"broadcastMsgId-w3\" variabletype=\"broadcast_msg\">w3</field><next><block type=\"looks_show\"><next><block type=\"looks_switchcostumeto\"><value name=\"COSTUME\"><shadow type=\"looks_costume\"><field name=\"COSTUME\">汽艇</field></shadow></value><next><block type=\"motion_gotoxy\"><value name=\"X\"><shadow type=\"math_number\"><field name=\"NUM\">-230</field></shadow></value><value name=\"Y\"><shadow type=\"math_number\"><field name=\"NUM\">-75</field></shadow></value><next><block type=\"looks_setsizeto\"><value name=\"SIZE\"><shadow type=\"math_number\"><field name=\"NUM\">70</field></shadow></value><next><block type=\"looks_sayforsecs\"><value name=\"MESSAGE\"><shadow type=\"text\"><field name=\"TEXT\">现在来到大海上了，一起冲冲浪</field></shadow></value><value name=\"SECS\"><shadow type=\"math_number\"><field name=\"NUM\">2</field></shadow></value><next><block type=\"control_repeat\"><value name=\"TIMES\"><shadow type=\"math_whole_number\"><field name=\"NUM\">50</field></shadow></value><statement name=\"SUBSTACK\"><block type=\"motion_changexby\"><value name=\"DX\"><shadow type=\"math_number\"><field name=\"NUM\">10</field></shadow></value></block></statement><next><block type=\"event_broadcast\"><value name=\"BROADCAST_INPUT\"><shadow type=\"event_broadcast_menu\"><field name=\"BROADCAST_OPTION\" id=\"broadcastMsgId-w4\" variabletype=\"broadcast_msg\">w4</field></shadow></value><next><block type=\"looks_switchbackdropto\"><value name=\"BACKDROP\"><shadow type=\"looks_backdrops\"><field name=\"BACKDROP\">海底</field></shadow></value></block></next></block></next></block></next></block></next></block></next></block></next></block></next></block></next></block>"},{"id":"lib20-m2-b","opcode":"event_whenbroadcastreceived","libid":"LIB-020","title":"接收广播 → 显示 → 切换造型（剧情角色出场壳）","label":"M2 方案B·前缀对齐模板","variant":"M2","replace":1,"ops":["event_whenbroadcastreceived","looks_show","looks_switchcostumeto","motion_gotoxy","looks_setsizeto","looks_sayforsecs","control_repeat","motion_changexby","event_broadcast","looks_switchbackdropto"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenbroadcastreceived\"><field name=\"BROADCAST_OPTION\" id=\"broadcastMsgId-w3\" variabletype=\"broadcast_msg\">出现飞龙</field><next><block type=\"looks_show\"><next><block type=\"looks_switchcostumeto\"><value name=\"COSTUME\"><shadow type=\"looks_costume\"><field name=\"COSTUME\">dragon-b</field></shadow></value><next><block type=\"motion_gotoxy\"><value name=\"X\"><shadow type=\"math_number\"><field name=\"NUM\">-230</field></shadow></value><value name=\"Y\"><shadow type=\"math_number\"><field name=\"NUM\">-75</field></shadow></value><next><block type=\"looks_setsizeto\"><value name=\"SIZE\"><shadow type=\"math_number\"><field name=\"NUM\">70</field></shadow></value><next><block type=\"looks_sayforsecs\"><value name=\"MESSAGE\"><shadow type=\"text\"><field name=\"TEXT\">现在来到大海上了，一起冲冲浪</field></shadow></value><value name=\"SECS\"><shadow type=\"math_number\"><field name=\"NUM\">2</field></shadow></value><next><block type=\"control_repeat\"><value name=\"TIMES\"><shadow type=\"math_whole_number\"><field name=\"NUM\">50</field></shadow></value><statement name=\"SUBSTACK\"><block type=\"motion_changexby\"><value name=\"DX\"><shadow type=\"math_number\"><field name=\"NUM\">10</field></shadow></value></block></statement><next><block type=\"event_broadcast\"><value name=\"BROADCAST_INPUT\"><shadow type=\"event_broadcast_menu\"><field name=\"BROADCAST_OPTION\" id=\"broadcastMsgId-w4\" variabletype=\"broadcast_msg\">w4</field></shadow></value><next><block type=\"looks_switchbackdropto\"><value name=\"BACKDROP\"><shadow type=\"looks_backdrops\"><field name=\"BACKDROP\">海底</field></shadow></value></block></next></block></next></block></next></block></next></block></next></block></next></block></next></block></next></block>"},{"id":"lib20-m3-a","opcode":"event_whenbroadcastreceived","libid":"LIB-020","title":"接收广播 → 显示 → 切换造型（剧情角色出场壳）","label":"M3 方案A·保留原参数","variant":"M3","replace":0,"ops":["event_whenbroadcastreceived","looks_hide"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenbroadcastreceived\"><field name=\"BROADCAST_OPTION\" id=\"v{1/G,hve:/ICv*8M=mx\" variabletype=\"broadcast_msg\">banana</field><next><block type=\"looks_hide\"></block></next></block>"},{"id":"lib20-m3-b","opcode":"event_whenbroadcastreceived","libid":"LIB-020","title":"接收广播 → 显示 → 切换造型（剧情角色出场壳）","label":"M3 方案B·前缀对齐模板","variant":"M3","replace":1,"ops":["event_whenbroadcastreceived","looks_hide"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenbroadcastreceived\"><field name=\"BROADCAST_OPTION\" id=\"v{1/G,hve:/ICv*8M=mx\" variabletype=\"broadcast_msg\">出现飞龙</field><next><block type=\"looks_hide\"></block></next></block>"},{"id":"lib21-a","opcode":"event_whenflagclicked","libid":"LIB-021","title":"裸事件头 → 补齐首个动作（未完成链的补全）","label":"M1 方案A·绿旗 → 隐藏","variant":"M1","replace":0,"ops":["event_whenflagclicked","looks_hide"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenflagclicked\"><next><block type=\"looks_hide\"></block></next></block>"},{"id":"lib21-b","opcode":"event_whenflagclicked","libid":"LIB-021","title":"裸事件头 → 补齐首个动作（未完成链的补全）","label":"M1 方案B·绿旗 → 显示","variant":"M1","replace":0,"ops":["event_whenflagclicked","looks_show"],"xml":"<block xmlns=\"http://www.w3.org/1999/xhtml\" type=\"event_whenflagclicked\"><next><block type=\"looks_show\"></block></next></block>"}];
+  // 按起始 opcode 建立索引：同一块积木 -> 多种补全版本
+  var LIB_BY_OPCODE = {};
+  for (var _i = 0; _i < LIB_ITEMS.length; _i++) {
+    var _it = LIB_ITEMS[_i];
+    (LIB_BY_OPCODE[_it.opcode] || (LIB_BY_OPCODE[_it.opcode] = [])).push(_it);
   }
-  var RULES = [
-    // 画笔：落笔后没有抬笔 -> 补抬笔
-    {id: 'pen-penup', label: '抬笔', when: function(sig){
-      return sig.indexOf('pen_penDown') >= 0 && sig.indexOf('pen_penUp') < 0;
-    }, xml: '<block type="pen_penUp"/>'},
-    // 外观：显示后立即隐藏 / 隐藏后立即显示 -> 补等待
-    {id: 'show-hide-wait', label: '插入等待', when: function(sig){
-      for (var i=0;i<sig.length-1;i++){
-        if ((sig[i]==='looks_show'&&sig[i+1]==='looks_hide')||(sig[i]==='looks_hide'&&sig[i+1]==='looks_show')) return true;
-      }
-      return false;
-    }, xml: '<block type="control_wait"><value name="DURATION"><shadow type="math_number"><field name="NUM">0.5</field></shadow></value></block>'},
-    // 克隆：创建克隆体但同链无删除 -> 补删除此克隆体
-    {id: 'clone-delete', label: '删除此克隆体', when: function(sig){
-      return (sig.indexOf('control_create_clone_of')>=0 && sig.indexOf('control_delete_this_clone')<0);
-    }, xml: '<block type="control_delete_this_clone"/>'},
-    // 运动：移动但无面向 -> 补面向鼠标指针
-    {id: 'move-heading', label: '面向鼠标指针', when: function(sig){
-      var hasMove = sig.indexOf('motion_movesteps')>=0||sig.indexOf('motion_glidesecstoxy')>=0;
-      var hasHeading = sig.indexOf('motion_pointtowards')>=0||sig.indexOf('motion_pointindirection')>=0;
-      return hasMove && !hasHeading;
-    }, xml: '<block type="motion_pointtowards"><value name="TOWARDS"><shadow type="motion_pointtowards_menu"><field name="TOWARDS">_mouse_</field></shadow></value></block>'},
-    // 声音：播放声音但无停止 -> 补停止所有声音
-    {id: 'sound-stop', label: '停止所有声音', when: function(sig){
-      return sig.indexOf('sound_playuntildone')>=0 && sig.indexOf('sound_stopallsounds')<0;
-    }, xml: '<block type="sound_stopallsounds"/>'},
-    // 列表：重复添加项 -> 补删除全部项（初始化）
-    {id: 'list-clear', label: '删除列表全部项目', when: function(sig, blocks){
-      var addCount=0;
-      for (var i=0;i<blocks.length;i++) if (blocks[i].type==='data_addtolist') addCount++;
-      return addCount>=2;
-    }, xml: '<block type="data_deletealloflist"><field name="LIST" variabletype="list">列表</field></block>'},
-    // 变量：增加变量但链内无设为0 -> 补初始化
-    {id: 'var-init', label: '变量设为 0', when: function(sig){
-      return sig.indexOf('data_changevariableby')>=0 && sig.indexOf('data_setvariableto')<0;
-    }, xml: '<block type="data_setvariableto"><field name="VARIABLE">变量</field><value name="VALUE"><shadow type="math_number"><field name="NUM">0</field></shadow></value></block>'},
-    // 控制：forever 内无 if -> 补如果那么
-    {id: 'loop-if', label: '如果那么', when: function(sig, blocks){
-      return sig.indexOf('control_forever')>=0 && sig.indexOf('control_if')<0;
-    }, xml: '<block type="control_if"><value name="CONDITION"><shadow type="operator_lt"><value name="OPERAND1"><shadow type="math_number"><field name="NUM">0</field></shadow></value><value name="OPERAND2"><shadow type="math_number"><field name="NUM">10</field></shadow></value></shadow></value></block>'}
-  ];
 
   // ---------- 状态 ----------
-  var host = null;          // 浮层容器
-  var ghostSvg = null;      // 当前幽灵 SVG 克隆
-  var candidates = [];      // 当前链的一组补全候选 [{label, xml, id}]
+  var host = null;              // 浮层容器（document.body 下）
+  var shownChainMarker = null;  // 工作区中「被替换/删除」原积木上叠加的标记元素
+  var candidates = [];          // 当前积木的一组补全版本 [{id,label,xml,ops,replace,...}]
   var candIndex = 0;
   var activeWorkspace = null;
   var enabled = true;
-  var dismissedKey = '';    // 本次会话已取消的位置 key
+  var dismissedKey = '';
   var scanTimer = null;
-  var svgCache = {};        // 候选 id -> 克隆的 SVG DOM
-  var focusBlockId = null;  // 最近拖动的积木 id（补全聚焦对象）
-  var focusChainKey = '';   // 当前聚焦链的 key
-  var previewWorkspace = null; // 独立只读预览 workspace（对齐 xml.html）
-  var shownChains = {};     // 本次会话中已展示并接受过的链 key（避免重复弹出）
+  var svgCache = {};            // 方案 id -> 预览 SVG 克隆
+  var focusBlockId = null;      // 最近拖动的积木 id
+  var focusOpcode = '';         // 最近拖动积木的 opcode
+  var previewWorkspace = null;  // 独立只读 workspace（对齐 xml.html）
 
-  // ---------- 工具 ----------
-
-  // 编辑器自带图标（scratch-gui），内联为 data URI，避免依赖 webpack import。
-  // 这些 SVG 原为白色填充，用作 mask 时只取形状，颜色由按钮的 currentColor 决定。
+  // ---------- 编辑器自带图标（scratch-gui），mask 内联，颜色随 currentColor ----------
   var ICONS = {
     prev: 'data:image/svg+xml,' + encodeURIComponent(
       '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M10.1575922,16.994103 C9.84650021,16.994103 9.55614768,16.8751967 9.34045723,16.6608889 L4.99899559,12.3194272 C4.66301623,11.9627084 4.57314521,11.4621959 4.75980041,11.0321977 C4.94507298,10.6021994 5.35433178,10.3367342 5.82857425,10.3367342 L7.47528788,10.3367342 L8.31454496,4.29463633 C8.43483386,3.36965613 9.23952516,2.6658969 10.1866275,2.6658969 C10.2682027,2.6658969 10.3511606,2.67142742 10.4327358,2.68110584 C11.2872018,2.81522106 11.9467168,3.48164924 12.0504142,4.30154948 L12.9117934,10.3367342 L14.4866102,10.3367342 C14.9663832,10.3367342 15.3936162,10.618791 15.5747408,11.0543198 C15.7558655,11.4926138 15.6576987,11.9779173 15.3161888,12.3194272 L10.9747272,16.6608889 C10.7590367,16.8751967 10.4686842,16.994103 10.1575922,16.994103" transform="translate(10.164103, 9.830000) rotate(-270.000000) translate(-10.164103, -9.830000)"/></svg>'
@@ -116,8 +58,6 @@
     )
   };
 
-  // 读取 documentElement 上的主题 CSS 变量（由 guiHelpers.applyGuiColors 写入，
-  // 值为 hsla()/hex 字符串，浏览器可直接使用）。空则返回兜底值。
   function themeVar(name, fallback) {
     try {
       var v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -125,18 +65,14 @@
     } catch (e) {}
     return fallback;
   }
-
-  // 判断当前编辑器是否为深色主题：优先 color-scheme，其次 data-gui-theme 名称。
   function isDarkTheme() {
     var scheme = themeVar('--color-scheme', '');
     if (scheme === 'dark' || scheme === 'light') return scheme === 'dark';
     var name = '';
     try { name = document.documentElement.getAttribute('data-gui-theme') || ''; } catch (e) {}
-    if (/dark|midnight|night/i.test(name)) return true;
-    return false;
+    return /dark|midnight|night/i.test(name);
   }
-
-  // 面板整套配色。直接引用主题 CSS 变量——深色模式自动变深、浅色模式文字清晰。
+  // 主题配色：浅色/深色自动适配；新增=主题色虚线，替换/删除=微红
   function getTheme() {
     var dark = isDarkTheme();
     return {
@@ -148,49 +84,27 @@
       btnBg: themeVar('--ui-secondary', dark ? '#2e2e2e' : '#e9f1fc'),
       border: themeVar('--ui-primary', '#75c1c4'),
       subText: themeVar('--ui-tertiary', dark ? '#888888' : '#8c9bb5'),
-      // VS Code IntelliSense 选中项高亮 / 预览背景
       selectionBg: themeVar('--ui-primary', dark ? '#094771' : '#cce5ff'),
       selectionFg: themeVar('--ui-modal-header-foreground', dark ? '#ffffff' : '#1a1a1a'),
-      previewBg: dark ? '#252526' : '#f7f8fa'
+      previewBg: dark ? '#252526' : '#f7f8fa',
+      addStroke: themeVar('--ui-primary', '#75c1c4'),   // 若有若无（添加）
+      delStroke: '#e53935',                              // 红色虚线（替换/删除）
+      delTint: dark ? 'rgba(229,57,53,0.28)' : 'rgba(229,57,53,0.16)'
     };
   }
-
   function getAccentColor() {
-    try {
-      var v = getComputedStyle(document.documentElement).getPropertyValue('--ui-primary').trim();
-      if (v) return v;
-    } catch (e) {}
-    try {
-      var v2 = getComputedStyle(document.body).getPropertyValue('--ui-primary').trim();
-      if (v2) return v2;
-    } catch (e) {}
-    return '#75c1c4';
+    return themeVar('--ui-primary', '#75c1c4');
   }
 
-  function hexToRgba(hex, alpha) {
-    if (!hex) return 'rgba(117,193,196,' + alpha + ')';
-    hex = hex.trim();
-    var m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(hex);
-    if (!m) return hex;
-    var h = m[1];
-    if (h.length === 3) h = h[0]+h[0]+h[1]+h[1]+h[2]+h[2];
-    var r = parseInt(h.slice(0,2),16), g = parseInt(h.slice(2,4),16), b = parseInt(h.slice(4,6),16);
-    return 'rgba(' + r + ',' + g + ',' + b + ',' + alpha + ')';
-  }
-
-  // 收集当前主工作区的顶层链（沿 next），返回每条链的 {sig, blocks, firstBlock}
+  // 收集主工作区顶层链（沿 next）
   function collectChains(ws) {
     var chains = [];
-    var tops = ws.getTopBlocks(true);
+    var tops = ws.getTopBlocks ? ws.getTopBlocks(true) : [];
     for (var i = 0; i < tops.length; i++) {
-      var b = tops[i];
-      var sig = [], blocks = [];
-      var guard = 0;
+      var b = tops[i], sig = [], blocks = [], guard = 0;
       while (b && guard++ < 200) {
-        sig.push(b.type);
-        blocks.push(b);
-        var next = null;
-        try { next = b.getNextBlock(); } catch (e) {}
+        sig.push(b.type); blocks.push(b);
+        var next = null; try { next = b.getNextBlock(); } catch (e) {}
         b = next;
       }
       if (sig.length) chains.push({sig: sig, blocks: blocks, firstBlock: blocks[0]});
@@ -198,8 +112,8 @@
     return chains;
   }
 
-  // 找到包含指定 blockId 的链；若该块是子块(statement/input 内)，向上追溯到顶层链。
-  function findChainForBlock (ws, blockId) {
+  // 找到包含 blockId 的链；子块向上追溯到顶层
+  function findChainForBlock(ws, blockId) {
     if (!blockId) return null;
     var chains = collectChains(ws);
     for (var i = 0; i < chains.length; i++) {
@@ -207,66 +121,67 @@
         if (chains[i].blocks[j].id === blockId) return chains[i];
       }
     }
-    // 拖动的是子块：向上找到顶层块，再匹配链
     var blk = ws.getBlockById && ws.getBlockById(blockId);
     if (blk) {
       var guard = 0;
       while (blk.getParent && blk.getParent() && guard++ < 100) blk = blk.getParent();
-      if (blk) {
-        for (var k = 0; k < chains.length; k++) {
-          if (chains[k].firstBlock && chains[k].firstBlock.id === blk.id) return chains[k];
-        }
+      for (var k = 0; k < chains.length; k++) {
+        if (chains[k].firstBlock && chains[k].firstBlock.id === blk.id) return chains[k];
       }
     }
     return null;
   }
-
-  function chainIdentity (chain) {
+  function chainIdentity(chain) {
     if (!chain || !chain.firstBlock) return '';
     return chain.firstBlock.id + '|' + chain.sig.join('>');
   }
 
-  // 针对「当前拖动块所在链」生成 n 种补全候选（规则型 + 示例型）。
-  // 不再跨链混合：左右键只在同一条链的多个补全方式之间切换。
-  function detectCandidates (ws, chain) {
-    var out = [];
-    if (!chain) return out;
-    // 规则型
-    for (var r = 0; r < RULES.length; r++) {
-      var rule = RULES[r];
-      var ok = false;
-      try { ok = rule.when(chain.sig, chain.blocks); } catch (e) {}
-      if (ok) out.push({id: rule.id, label: rule.label, xml: rule.xml, chain: chain});
+  // ---------- 补全检索：同一积木的多种补全版本 ----------
+  // 以「拖动块的 opcode」为主键，取补全库中所有以该 opcode 起始的条目方案。
+  // 若该 opcode 无条目，则用其所在链的前缀（首块 opcode）兜底。
+  function detectCandidates(ws, focusBlock) {
+    var opcode = focusBlock ? focusBlock.type : '';
+    var chain = findChainForBlock(ws, focusBlock ? focusBlock.id : '');
+    var chainFirst = chain && chain.firstBlock ? chain.firstBlock.type : '';
+    var picked = [];
+    // 1) 精确匹配拖动块 opcode（这就是用户要的「同一块积木的多种补全」）
+    if (opcode && LIB_BY_OPCODE[opcode]) picked = LIB_BY_OPCODE[opcode].slice();
+    // 2) 兜底：匹配链首 opcode
+    if (!picked.length && chainFirst && chainFirst !== opcode && LIB_BY_OPCODE[chainFirst]) {
+      picked = LIB_BY_OPCODE[chainFirst].slice();
     }
-    // 示例型：链前缀匹配示例前 1~2 个 opcode，且链较短时提示
-    var prefix2 = chain.sig.slice(0, 2).join('>');
-    var prefix1 = chain.sig.slice(0, 1).join('>');
-    for (var e = 0; e < EXAMPLES.length; e++) {
-      var ex = EXAMPLES[e];
-      var ex2 = ex.types.slice(0, 2).join('>');
-      var ex1 = ex.types.slice(0, 1).join('>');
-      if (chain.sig.length <= 4 && (prefix2 === ex2 || prefix1 === ex1)) {
-        out.push({id: ex.id, label: ex.name, xml: ex.xml, chain: chain});
+    // 3) 再兜底：拖动块是链中一环，匹配链 sig 第 2/3 个 opcode（如 gotoxy 等）
+    if (!picked.length && chain) {
+      for (var s = 1; s < chain.sig.length && !picked.length; s++) {
+        if (LIB_BY_OPCODE[chain.sig[s]]) picked = LIB_BY_OPCODE[chain.sig[s]].slice();
       }
     }
+    // 去重（按 id），并挂上 chain
+    var seen = {}, out = [];
+    for (var i = 0; i < picked.length; i++) {
+      var it = picked[i];
+      if (seen[it.id]) continue;
+      seen[it.id] = true;
+      out.push({
+        id: it.id, label: it.label, title: it.title, libid: it.libid,
+        xml: it.xml, ops: it.ops, replace: it.replace,
+        opcode: it.opcode, chain: chain
+      });
+    }
+    // 排序：库序（保留原参数方案在前，替换方案在后）
+    out.sort(function (a, b) { return a.replace - b.replace; });
     return out;
   }
 
-  function chainKey(cands) {
-    if (!cands.length) return '';
-    var c = cands[0].chain;
-    return (c.firstBlock ? c.firstBlock.id : '') + '|' + c.sig.join('>');
-  }
-
   // ---------- 积木预览（对齐 xml.html：独立只读 workspace 渲染 + clone 顶层块 SVG） ----------
-  function ensurePreviewWorkspace () {
+  function ensurePreviewWorkspace() {
     if (previewWorkspace) return previewWorkspace;
     try {
-      var host = document.createElement('div');
-      host.style.cssText = 'position:absolute;left:-10000px;top:0;width:800px;height:600px;';
-      host.setAttribute('aria-hidden', 'true');
-      document.body.appendChild(host);
-      previewWorkspace = Blockly.inject(host, {
+      var box = document.createElement('div');
+      box.style.cssText = 'position:absolute;left:-10000px;top:0;width:800px;height:600px;';
+      box.setAttribute('aria-hidden', 'true');
+      document.body.appendChild(box);
+      previewWorkspace = Blockly.inject(box, {
         readOnly: true, trashcan: false, scrollbars: false, sounds: false,
         toolbox: '<xml></xml>'
       });
@@ -274,9 +189,7 @@
     return previewWorkspace;
   }
 
-  // 用独立只读 workspace 渲染候选 XML，clone 顶层块 SVG（其已含完整 next/statement 链），
-  // 与 xml.html 的 flushPreviews 渲染方式一致：避免污染主工作区，字段文字/子链完整。
-  function renderCandidateSvg (xmlText) {
+  function renderCandidateSvg(xmlText) {
     var pw = ensurePreviewWorkspace();
     if (!pw) return null;
     var clone = null;
@@ -291,7 +204,7 @@
         if (r && r.parentNode && r.getAttribute && r.getAttribute('transform')) roots.push(r);
       });
       if (!roots.length) return null;
-      var pad = 8, minGap = 8, cursorY = 0, totalW = 0;
+      var pad = 10, minGap = 10, cursorY = 0, totalW = 0;
       var g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
       roots.forEach(function (r) {
         var c = r.cloneNode(true);
@@ -315,18 +228,119 @@
     return clone;
   }
 
-  // ---------- 渲染幽灵积木 ----------
+  // 对预览 SVG 做「若有若无（添加）」处理：半透明填充 + 主题色虚线描边
+  function ghostifySvg(svg, theme) {
+    try {
+      var paths = svg.querySelectorAll('path');
+      for (var i = 0; i < paths.length; i++) {
+        var p = paths[i], fill = p.getAttribute('fill');
+        if (fill && fill !== 'none') {
+          p.setAttribute('fill-opacity', '0.35');
+          p.setAttribute('stroke', theme.addStroke);
+          p.setAttribute('stroke-width', '2');
+          p.setAttribute('stroke-dasharray', '5 3');
+        }
+      }
+      svg.setAttribute('opacity', '0.9');
+    } catch (e) {}
+    return svg;
+  }
+
+  // 把「被替换/删除」的原积木标成微红半透明 + 红色虚线（视觉语义，不真正删块）
+  function markReplacedBlocks(chain, theme) {
+    clearReplacedMarks();
+    if (!chain || !chain.blocks || !chain.blocks.length) return;
+    var canvas = activeWorkspace && activeWorkspace.getCanvas ? activeWorkspace.getCanvas() : null;
+    if (!canvas) return;
+    var scale = activeWorkspace.getScale ? activeWorkspace.getScale() : 1;
+    var origin = canvas.getBoundingClientRect && canvas.getBoundingClientRect();
+    if (!origin) return;
+    // 标出链尾 1~2 块（将被新方案覆盖的部分）
+    var start = Math.max(0, chain.blocks.length - 2);
+    for (var i = start; i < chain.blocks.length; i++) {
+      var b = chain.blocks[i];
+      var svg = b.getSvgRoot && b.getSvgRoot();
+      if (!svg) continue;
+      try {
+        var paths = svg.querySelectorAll('path');
+        for (var p = 0; p < paths.length; p++) {
+          var el = paths[p], fill = el.getAttribute('fill');
+          if (fill && fill !== 'none') {
+            if (!el.getAttribute('data-gc-fill')) {
+              el.setAttribute('data-gc-fill', fill);
+              var _s0 = el.getAttribute('stroke');
+              el.setAttribute('data-gc-stroke0', _s0 === null ? '__none__' : _s0);
+            }
+            el.setAttribute('fill', theme.delTint);
+            el.setAttribute('stroke', theme.delStroke);
+            el.setAttribute('stroke-width', '2');
+            el.setAttribute('stroke-dasharray', '4 3');
+          }
+        }
+      } catch (e) {}
+      // 右上角红色「×」删除标记
+      try {
+        var rect = svg.getBoundingClientRect();
+        var badge = document.createElement('div');
+        badge.className = 'blocklyGhostDelBadge';
+        badge.textContent = '×';
+        badge.style.cssText = 'position:fixed;z-index:10001;pointer-events:none;' +
+          'width:18px;height:18px;line-height:16px;text-align:center;border-radius:50%;' +
+          'background:' + theme.delStroke + ';color:#fff;font:700 14px/16px sans-serif;' +
+          'box-shadow:0 1px 4px rgba(0,0,0,.3);';
+        badge.style.left = (rect.right - 8) + 'px';
+        badge.style.top = (rect.top - 8) + 'px';
+        document.body.appendChild(badge);
+        (shownChainMarker || (shownChainMarker = [])).push(badge);
+      } catch (e) {}
+    }
+  }
+  function clearReplacedMarks() {
+    if (shownChainMarker) {
+      for (var i = 0; i < shownChainMarker.length; i++) {
+        try { shownChainMarker[i].parentNode.removeChild(shownChainMarker[i]); } catch (e) {}
+      }
+    }
+    shownChainMarker = null;
+    // 还原积木着色
+    if (activeWorkspace) {
+      var tops = activeWorkspace.getTopBlocks ? activeWorkspace.getTopBlocks(true) : [];
+      var walk = function (b) {
+        try {
+          var svg = b.getSvgRoot && b.getSvgRoot();
+          if (svg) {
+            var paths = svg.querySelectorAll('path[data-gc-fill]');
+            for (var i = 0; i < paths.length; i++) {
+              var el = paths[i];
+              el.setAttribute('fill', el.getAttribute('data-gc-fill'));
+              el.removeAttribute('data-gc-fill');
+              el.removeAttribute('stroke-dasharray');
+              el.removeAttribute('stroke-width');
+              var _s0 = el.getAttribute('data-gc-stroke0');
+              if (_s0 === '__none__' || _s0 === null) el.removeAttribute('stroke');
+              else if (_s0 !== null) el.setAttribute('stroke', _s0);
+              el.removeAttribute('data-gc-stroke0');
+            }
+          }
+        } catch (e) {}
+        var kids = [];
+        try { kids = b.getChildren ? b.getChildren() : []; } catch (e) {}
+        for (var k = 0; k < kids.length; k++) walk(kids[k]);
+      };
+      for (var t = 0; t < tops.length; t++) walk(tops[t]);
+    }
+  }
+
+  // ---------- 面板渲染 ----------
   function ensureHost() {
     if (host && host.parentNode) return host;
     host = document.createElement('div');
     host.className = 'blocklyGhostHost';
-    host.style.cssText = 'position:fixed;z-index:10000;pointer-events:auto;display:none;';
     document.body.appendChild(host);
     return host;
   }
 
-  // 创建图标按钮：图标用编辑器自带 SVG 的 mask，颜色跟随按钮文字色（currentColor），
-  // 因此浅色/深色模式下都能正确显示。事件阻止冒泡，避免落到 Blockly 画布。
+  // 图标按钮
   function makeIconButton(iconKey, title, onClick, theme, primary, disabled) {
     var btn = document.createElement('button');
     btn.type = 'button';
@@ -340,7 +354,6 @@
       'background:' + bg + ';color:' + textColor + ';' +
       'font:600 13px/1 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;' +
       (disabled ? 'opacity:.4;' : '');
-
     var span = document.createElement('span');
     var url = ICONS[iconKey];
     span.style.cssText = 'flex:0 0 auto;width:16px;height:16px;background-color:currentColor;' +
@@ -349,61 +362,69 @@
       '-webkit-mask-position:center;mask-position:center;' +
       '-webkit-mask-size:contain;mask-size:contain;';
     btn.appendChild(span);
-
     if (iconKey === 'apply') {
       var t = document.createElement('span');
-      t.textContent = '应用';
-      t.style.cssText = 'white-space:nowrap;';
+      t.textContent = '应用'; t.style.cssText = 'white-space:nowrap;';
       btn.appendChild(t);
     }
-
     btn.addEventListener('mousedown', function (e) { e.preventDefault(); e.stopPropagation(); });
     if (!disabled) {
       btn.addEventListener('click', function (e) {
-        e.preventDefault();
-        e.stopPropagation();
+        e.preventDefault(); e.stopPropagation();
         try { onClick(); } catch (err) {}
       });
     }
     return btn;
   }
 
-  function renderGhost () {
-    if (!candidates.length || !activeWorkspace) { clearGhost(); return; }
+  function anchorPosition(chain) {
+    var fallback = {x: 120, y: 120};
+    if (!chain || !chain.blocks.length) return fallback;
+    // 锚定到拖动块（或链尾块）的屏幕位置
+    var last = chain.blocks[chain.blocks.length - 1];
+    try {
+      var svg = last.getSvgRoot && last.getSvgRoot();
+      if (svg && svg.getBoundingClientRect) {
+        var r = svg.getBoundingClientRect();
+        if (r.width || r.height) return {x: Math.max(8, r.left), y: Math.max(8, r.bottom + 6)};
+      }
+    } catch (e) {}
+    return fallback;
+  }
+
+  function renderGhost() {
+    if (!candidates.length) { clearGhost(); return; }
+    var theme = getTheme();
+    var cand = candidates[candIndex];
     var h = ensureHost();
     h.innerHTML = '';
-    var theme = getTheme();
     var idx = candIndex + 1, total = candidates.length;
 
-    // VS Code IntelliSense 风格：紧凑圆角卡片，主题配色 + 细边框 + 阴影
     h.style.cssText = 'position:fixed;z-index:10000;pointer-events:auto;display:none;' +
-      'box-sizing:border-box;width:320px;max-height:380px;overflow:hidden;' +
+      'box-sizing:border-box;width:330px;max-height:420px;overflow:hidden;' +
       'background:' + theme.panelBg + ';color:' + theme.panelFg + ';' +
       'border:1px solid ' + theme.border + ';border-radius:8px;' +
       'box-shadow:0 8px 24px rgba(0,0,0,.28);' +
       'font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;';
 
-    // 顶部：候选列表（每项一行：图标 + 名称），当前项高亮 —— 对齐 VSCode 下拉项
+    // VSCode  Kopf：候选列表（同一积木的多个补全版本）
     var list = document.createElement('div');
     list.className = 'blocklyGhostList';
-    list.style.cssText = 'max-height:132px;overflow:auto;padding:4px 0;' +
-      'border-bottom:1px solid ' + theme.subText + ';';
-    candidates.forEach(function (cand, i) {
+    list.style.cssText = 'max-height:120px;overflow:auto;padding:4px 0;border-bottom:1px solid ' + theme.subText + ';';
+    candidates.forEach(function (c, i) {
       var row = document.createElement('div');
       var active = (i === candIndex);
       row.style.cssText = 'display:flex;align-items:center;gap:8px;padding:5px 12px;cursor:pointer;' +
         'background:' + (active ? theme.selectionBg : 'transparent') + ';' +
         'color:' + (active ? theme.selectionFg : theme.panelFg) + ';';
-      // 类型图标（小方块）
       var icon = document.createElement('span');
       icon.style.cssText = 'flex:0 0 auto;width:12px;height:12px;border-radius:3px;' +
-        'background:' + (active ? theme.headFg : theme.border) + ';opacity:.9;';
+        'background:' + (c.replace ? theme.delStroke : (active ? theme.headFg : theme.border)) + ';opacity:.9;';
       row.appendChild(icon);
       var name = document.createElement('span');
       name.style.cssText = 'flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
-      name.textContent = cand.label;
+      name.textContent = c.label;
       row.appendChild(name);
-      // 右侧快捷序号
       var num = document.createElement('span');
       num.style.cssText = 'flex:0 0 auto;opacity:.6;font-size:11px;';
       num.textContent = (i + 1);
@@ -419,14 +440,14 @@
     });
     h.appendChild(list);
 
-    // 详情头：候选名 + 计数（对齐 VSCode 详情标题）
+    // 详情头：候选名 + 计数 + 替换/添加标记
     var head = document.createElement('div');
     head.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;' +
       'padding:6px 12px;background:' + theme.headBg + ';color:' + theme.headFg + ';' +
       'font-weight:600;font-size:12px;';
     var headTitle = document.createElement('span');
     headTitle.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
-    headTitle.textContent = candidates[candIndex].label;
+    headTitle.textContent = cand.title + ' · ' + cand.label;
     head.appendChild(headTitle);
     var counter = document.createElement('span');
     counter.style.cssText = 'flex:0 0 auto;opacity:.9;font-size:11px;';
@@ -434,35 +455,18 @@
     head.appendChild(counter);
     h.appendChild(head);
 
-    // 积木预览区：用独立只读 workspace 渲染（xml.html 方式）
+    // 积木预览区（框内积木预览，对齐 xml.html）
     var preview = document.createElement('div');
-    preview.style.cssText = 'position:relative;padding:8px 12px;min-height:48px;max-height:220px;overflow:auto;' +
+    preview.style.cssText = 'position:relative;padding:10px 12px;min-height:52px;max-height:230px;overflow:auto;' +
       'background:' + theme.previewBg + ';';
-    var cand = candidates[candIndex];
     var svg = null;
-    if (svgCache[cand.id]) {
-      svg = svgCache[cand.id].cloneNode(true);
-    } else {
+    if (svgCache[cand.id]) svg = svgCache[cand.id].cloneNode(true);
+    else {
       svg = renderCandidateSvg(cand.xml);
       if (svg) { try { svgCache[cand.id] = svg.cloneNode(true); } catch (e) {} }
     }
-    if (svg) {
-      // 幽灵化：半透明填充 + 主色虚线描边
-      try {
-        var paths = svg.querySelectorAll('path');
-        for (var p = 0; p < paths.length; p++) {
-          var el = paths[p], fill = el.getAttribute('fill');
-          if (fill && fill !== 'none') {
-            el.setAttribute('fill-opacity', '0.4');
-            el.setAttribute('stroke', getAccentColor());
-            el.setAttribute('stroke-width', '2');
-            el.setAttribute('stroke-dasharray', '5 3');
-          }
-        }
-        svg.setAttribute('opacity', '0.9');
-      } catch (e) {}
-      preview.appendChild(svg);
-    } else {
+    if (svg) preview.appendChild(ghostifySvg(svg, theme));
+    else {
       var tip0 = document.createElement('span');
       tip0.style.cssText = 'opacity:.7;font-size:12px;';
       tip0.textContent = '预览不可用';
@@ -470,135 +474,167 @@
     }
     h.appendChild(preview);
 
-    // 底部操作栏：上一个 / 应用 / 下一个
+    // 图例：若有若无=添加 / 微红虚线=替换删除
+    var legend = document.createElement('div');
+    legend.style.cssText = 'display:flex;gap:14px;padding:6px 12px 2px;font-size:11px;opacity:.85;';
+    legend.innerHTML = '<span style="color:' + theme.addStroke + '">┄ 若有若无 = 添加</span>' +
+      '<span style="color:' + theme.delStroke + '">┄ 微红虚线 = 替换/删除</span>';
+    h.appendChild(legend);
+
+    // 底部图标按钮
     var bar = document.createElement('div');
     bar.style.cssText = 'display:flex;gap:6px;padding:8px 12px 6px;border-top:1px solid ' + theme.subText + ';';
     var single = total < 2;
-    bar.appendChild(makeIconButton('prev', '上一个（← / A）', function () { cycle(-1); }, theme, false, single));
+    bar.appendChild(makeIconButton('prev', '上一个版本（← / A）', function () { cycle(-1); }, theme, false, single));
     bar.appendChild(makeIconButton('apply', '应用补全（Tab / Enter）', function () { accept(); }, theme, true, false));
-    bar.appendChild(makeIconButton('next', '下一个（→ / D）', function () { cycle(1); }, theme, false, single));
+    bar.appendChild(makeIconButton('next', '下一个版本（→ / D）', function () { cycle(1); }, theme, false, single));
     h.appendChild(bar);
 
     var tip = document.createElement('div');
     tip.style.cssText = 'padding:0 12px 8px;text-align:center;font-size:11px;opacity:.75;color:' + theme.panelFg + ';';
-    tip.textContent = '← → 切换补全方式 · Tab 应用 · Esc 取消';
+    tip.textContent = '← → 切换补全版本 · Tab 应用 · Esc 取消';
     h.appendChild(tip);
 
-    // 定位：出现在触发积木链最下方积木的屏幕位置
+    // 定位到拖动块下方，并绘制「引出连接线」指向面板
     var pos = anchorPosition(cand.chain);
+    var vw = window.innerWidth || document.documentElement.clientWidth || 1200;
+    var vh = window.innerHeight || document.documentElement.clientHeight || 800;
+    var pw = 330, ph = 400;
+    if (pos.x + pw > vw - 8) pos.x = Math.max(8, vw - pw - 8);
+    if (pos.y + ph > vh - 8) pos.y = Math.max(8, pos.y - ph - 40);
     h.style.left = pos.x + 'px';
     h.style.top = pos.y + 'px';
     h.style.display = 'block';
-    ghostSvg = svg;
+
+    // 替换/删除积木标红（视觉语义）
+    if (cand.replace) markReplacedBlocks(cand.chain, theme);
+    else clearReplacedMarks();
+
+    drawConnector(pos);
   }
 
-  function anchorPosition(chain) {
-    var fallback = {x: 120, y: 120};
-    if (!chain || !chain.blocks.length || !activeWorkspace) return fallback;
-    var last = chain.blocks[chain.blocks.length - 1];
+  // 引出连接线：从被拖动积木到补全面板顶部的虚线
+  var connectorEl = null;
+  function drawConnector(pos) {
+    if (connectorEl && connectorEl.parentNode) connectorEl.parentNode.removeChild(connectorEl);
+    connectorEl = null;
+    if (!candidates.length || !candidates[candIndex].chain) return;
     try {
-      var svg = last.getSvgRoot && last.getSvgRoot();
-      if (svg && svg.getBoundingClientRect) {
-        var r = svg.getBoundingClientRect();
-        return {x: Math.max(8, r.left), y: Math.max(8, r.bottom + 4)};
-      }
-      var xy = last.getRelativeToSurfaceXY();
-      var scaled = activeWorkspace.getScale ? activeWorkspace.getScale() : 1;
-      var canvas = activeWorkspace.getCanvas ? activeWorkspace.getCanvas() : null;
-      if (canvas && canvas.getBoundingClientRect) {
-        var cr = canvas.getBoundingClientRect();
-        return {x: Math.max(8, cr.left + xy.x * scaled), y: Math.max(8, cr.top + (xy.y + 48) * scaled)};
-      }
+      var anchor = anchorPosition(candidates[candIndex].chain);
+      var x1 = anchor.x + 24, y1 = anchor.y - 4;
+      var x2 = pos.x + 24, y2 = pos.y;
+      if (Math.abs(y2 - y1) < 6) return;
+      var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.style.cssText = 'position:fixed;left:0;top:0;width:100%;height:100%;pointer-events:none;z-index:9999;';
+      var line = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      var midY = (y1 + y2) / 2;
+      line.setAttribute('d', 'M ' + x1 + ' ' + y1 + ' C ' + x1 + ' ' + midY + ', ' + x2 + ' ' + midY + ', ' + x2 + ' ' + y2);
+      line.setAttribute('fill', 'none');
+      line.setAttribute('stroke', getAccentColor());
+      line.setAttribute('stroke-width', '2');
+      line.setAttribute('stroke-dasharray', '5 4');
+      line.setAttribute('opacity', '0.7');
+      svg.appendChild(line);
+      document.body.appendChild(svg);
+      connectorEl = svg;
     } catch (e) {}
-    return fallback;
   }
 
   function clearGhost() {
     if (host) { host.style.display = 'none'; host.innerHTML = ''; }
-    ghostSvg = null;
+    if (connectorEl && connectorEl.parentNode) connectorEl.parentNode.removeChild(connectorEl);
+    connectorEl = null;
+    clearReplacedMarks();
   }
 
-  // ---------- 接受补全 ----------
-  function accept () {
+  // ---------- 应用补全（替换整条脚本） ----------
+  function accept() {
     if (!candidates.length || !activeWorkspace) return;
     var cand = candidates[candIndex];
-    var xml = cand.xml;
     var chain = cand.chain;
     try {
-      var dom = Blockly.Xml.textToDom('<xml xmlns="http://www.w3.org/1999/xhtml">' + xml + '</xml>');
       Blockly.Events.setGroup(true);
-      var ids = Blockly.Xml.domToWorkspace(dom, activeWorkspace);
-      if (ids && ids.length && chain && chain.blocks.length) {
-        var last = chain.blocks[chain.blocks.length - 1];
-        var firstNew = activeWorkspace.getBlockById ? activeWorkspace.getBlockById(ids[0]) : null;
-        if (firstNew && last.nextConnection && firstNew.previousConnection) {
-          try { last.nextConnection.connect(firstNew.previousConnection); } catch (e) {}
+      // 补全库的「补全后完整代码」是从帽子积木开始的整条脚本。
+      // 若当前链首块 opcode 与候选一致 -> 删除原链，插入完整新链（体现替换/删除）。
+      if (chain && chain.blocks && chain.blocks.length &&
+          chain.firstBlock && chain.firstBlock.type === cand.opcode) {
+        for (var d = 0; d < chain.blocks.length; d++) {
+          try { chain.blocks[d].dispose(false, false); } catch (e) {}
         }
       }
+      var dom = Blockly.Xml.textToDom('<xml xmlns="http://www.w3.org/1999/xhtml">' + cand.xml + '</xml>');
+      Blockly.Xml.domToWorkspace(dom, activeWorkspace);
       Blockly.Events.setGroup(false);
     } catch (e) {
       try { Blockly.Events.setGroup(false); } catch (e2) {}
     }
-    // 接受后把该链标记为已处理，避免同一链反复弹出
-    if (chain) shownChains[chainIdentity(chain)] = true;
-    focusBlockId = null;
     clearGhost();
+    focusBlockId = null;
     dismissedKey = '';
-    scheduleScan(250);
   }
 
-  function cancel () {
-    if (focusChainKey) shownChains[focusChainKey] = true;
-    dismissedKey = chainKey(candidates);
-    focusBlockId = null;
+  function cancel() {
+    // 记住当前焦点块 key，Esc 后不再对它弹出（重新拖动其他块会清空 dismissedKey）
+    dismissedKey = focusOpcode;
     clearGhost();
+    focusBlockId = null;
   }
 
-  function cycle (dir) {
+  function cycle(dir) {
     if (candidates.length < 2) return;
     candIndex = (candIndex + dir + candidates.length) % candidates.length;
     renderGhost();
   }
 
   // ---------- 扫描触发 ----------
-  function scan (opts) {
-    if (!enabled) { clearGhost(); return; }
+  function scan(opts) {
     opts = opts || {};
+    if (!enabled) { clearGhost(); return; }
     var ws = activeWorkspace || (Blockly.getMainWorkspace && Blockly.getMainWorkspace());
-    if (!ws || ws.options && ws.options.readOnly) { clearGhost(); return; }
+    if (!ws || (ws.options && ws.options.readOnly)) { clearGhost(); return; }
     activeWorkspace = ws;
 
-    // 必须存在"最近拖动的积木"才弹补全（拖动之后显示）
-    if (!focusBlockId) { clearGhost(); return; }
+    var block = null;
+    if (focusBlockId) block = ws.getBlockById && ws.getBlockById(focusBlockId);
+    // 兜底：无焦点块时取当前选中块
+    if (!block && ws.getSelected && ws.getSelected()) block = ws.getSelected();
+    if (!block) { clearGhost(); return; }
 
-    // 聚焦当前拖动块所在的链（含拼接上下文）
-    var chain = findChainForBlock(ws, focusBlockId);
-    if (!chain) { clearGhost(); return; }
-    var ck = chainIdentity(chain);
-    if (!ck) { clearGhost(); return; }
+    var opcode = block.type || '';
+    var key = opcode + '|' + block.id;
+    if (key === dismissedKey && !opts.force) { clearGhost(); return; }
 
-    // 本次会话已接受/取消过该链 -> 不再弹出
-    if (shownChains[ck] && !opts.force) { clearGhost(); return; }
-
-    var cands = detectCandidates(ws, chain);
+    var cands = detectCandidates(ws, block);
     if (!cands.length) { clearGhost(); return; }
-
-    var key = ck;
-    if (key && key === dismissedKey && !opts.force) { clearGhost(); return; }
-
+    if (key === focusOpcode && candidates.length && !opts.force) {
+      // 同一次拖动已经渲染，不重复
+      if (host && host.style.display === 'block') return;
+    }
     candidates = cands;
     candIndex = 0;
-    focusChainKey = ck;
+    focusOpcode = key;
     renderGhost();
   }
 
   function scheduleScan(delay) {
     if (scanTimer) clearTimeout(scanTimer);
-    scanTimer = setTimeout(scan, delay || 300);
+    scanTimer = setTimeout(function () { scan(); }, delay || 220);
+  }
+
+  // 拖动/选中积木 -> 设为焦点并扫描
+  function onBlockEvent(ev) {
+    if (!enabled || !ev) return;
+    var id = ev.blockId || (ev.block && ev.block.id);
+    if (!id) return;
+    // 拖动结束 / 创建 / 移动 / 选中 都作为触发
+    focusBlockId = id;
+    dismissedKey = '';
+    clearGhost();
+    scheduleScan(240);
   }
 
   // ---------- 安装钩子 ----------
-  function install () {
+  function install() {
     if (GC.installed) return;
     GC.installed = true;
     var ws = Blockly.getMainWorkspace && Blockly.getMainWorkspace();
@@ -609,46 +645,67 @@
     if (ws && ws.addChangeListener) {
       ws.addChangeListener(function (ev) {
         if (!enabled || !ev) return;
-        // 拖动结束后：聚焦被拖动的块，立即丢弃旧框，再针对新块扫描
-        var notUi = ev.isUiEvent !== true;  // undefined/null 都视为非 UI 事件
-        var isDragEnd = ev.type === 'endDrag' || ev.type === 'drag' ||
-          (ev.type === 'move' && notUi);
-        if (isDragEnd && ev.blockId) {
-          focusBlockId = ev.blockId;
-          dismissedKey = '';
-          focusChainKey = '';
-          clearGhost();                 // 又拖了一个积木 -> 之前的框不显示
-          scheduleScan(260);            // 针对新积木显示补全
+        var t = ev.type;
+        // Blockly 拖动结束 = drag(isStart false) / endDrag / move；新建 = create；选中 = selected
+        if (t === 'endDrag' || t === 'blockDrag' || t === 'create' ||
+            (t === 'drag' && !ev.isStart) ||
+            (t === 'move' && ev.isUiEvent !== true)) {
+          onBlockEvent(ev);
           return;
         }
-        // 其他结构变化不主动弹框（补全由拖动驱动）；已有框则按新链刷新
-        if (ev.isUiEvent || ev.type === 'selected') return;
-        if (focusBlockId) scheduleScan(320);
+        // 其他结构变化：若已有框则按新链刷新
+        if (ev.isUiEvent || t === 'selected') {
+          if (t === 'selected' && ev.blockId) onBlockEvent(ev);
+          return;
+        }
+        if (focusBlockId) scheduleScan(300);
       });
     }
+    // 全局鼠标抬起兜底（拖动结束一定会 mouseup）
+    try {
+      document.addEventListener('mouseup', function (e) {
+        if (!enabled) return;
+        var ws2 = activeWorkspace || (Blockly.getMainWorkspace && Blockly.getMainWorkspace());
+        if (ws2 && ws2.getSelected && ws2.getSelected()) {
+          var sel = ws2.getSelected();
+          if (sel && sel.type && sel.type !== focusOpcode) onBlockEvent({blockId: sel.id});
+        }
+      }, true);
+    } catch (e) {}
+
     GC.scan = function () { scan({force: true}); };
-    GC.setEnabled = function (v) { enabled = !!v; if (!enabled) clearGhost(); else scheduleScan(200); };
+    GC.setEnabled = function (v) {
+      enabled = !!v;
+      if (!enabled) clearGhost(); else scheduleScan(200);
+    };
     GC.isEnabled = function () { return enabled; };
-    GC.reset = function () { shownChains = {}; focusBlockId = null; dismissedKey = ''; clearGhost(); };
+    GC.reset = function () {
+      focusBlockId = null; focusOpcode = ''; dismissedKey = ''; clearGhost();
+    };
+    // 首次延迟：选中块或首块扫描
+    setTimeout(function () {
+      try {
+        var ws3 = Blockly.getMainWorkspace && Blockly.getMainWorkspace();
+        if (!ws3) return;
+        var sel = ws3.getSelected && ws3.getSelected();
+        if (sel) onBlockEvent({blockId: sel.id});
+      } catch (e) {}
+    }, 1000);
   }
 
-  // 包装全局 keydown：在 Blockly.onKeyDown_ 之前处理补全键
+  // ---------- 键盘：← → / A D 切换，Tab/Enter 应用，Esc 取消 ----------
   var origKeyDown = Blockly.onKeyDown_;
   Blockly.onKeyDown_ = function (e) {
     if (enabled && candidates.length) {
       var code = e.keyCode;
-      // ← (37) / A (65) 上一个；→ (39) / D (68) 下一个
       if (code === 37 || code === 65) { e.preventDefault(); cycle(-1); return; }
       if (code === 39 || code === 68) { e.preventDefault(); cycle(1); return; }
-      // Tab (9) / Enter (13) 接受
       if (code === 9 || code === 13) { e.preventDefault(); accept(); return; }
-      // Esc (27) 取消
       if (code === 27) { e.preventDefault(); cancel(); return; }
     }
     if (origKeyDown) return origKeyDown.apply(this, arguments);
   };
 
-  // 暴露安装入口，由 scratch-gui 注入后调用；同时自举兜底
   GC.install = install;
   setTimeout(function () { try { install(); } catch (e) {} }, 0);
 
