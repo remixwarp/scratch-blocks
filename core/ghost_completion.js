@@ -165,6 +165,7 @@ var DEFAULT_RULES = [{"id":"lib9-m2-a","libid":"LIB-009","title":"自定义函�
   var candIndex = 0;        // 兼容：指向 vi
   function currentCand () { return (groups[gi] && groups[gi].variants[vi]) || null; }
   var activeWorkspace = null;
+  var boundWorkspace = null;   // 已绑定 change listener 的工作区（避免重复绑定）
   var enabled = true;
   var focusBlockId = null;
   var focusChain = null;
@@ -955,6 +956,41 @@ var DEFAULT_RULES = [{"id":"lib9-m2-a","libid":"LIB-009","title":"自定义函�
     renderGhost();
   }
 
+  // ---------- 工作区事件绑定（关键：scratch-gui 主工作区是延迟 inject 的） ----------
+  // 单一绑定入口：无论由 install 轮询、GUI 主动 attach、还是 scan 兜底调用，
+  // 都通过 bindWorkspace 绑定，且用 boundWorkspace 去重，避免同一工作区重复监听。
+  function bindWorkspace (ws) {
+    if (!ws || ws === boundWorkspace || typeof ws.addChangeListener !== 'function') return false;
+    // 读取工作区级开关（scratch-gui 通过 inject options.ghostCompletion.enabled 传入）
+    try {
+      if (ws.options && ws.options.ghostCompletion &&
+          typeof ws.options.ghostCompletion.enabled === 'boolean') {
+        enabled = ws.options.ghostCompletion.enabled;
+      }
+    } catch (e) {}
+    boundWorkspace = ws;
+    activeWorkspace = ws;
+    ws.addChangeListener(function (ev) {
+      if (!enabled || inPreviewOp || !ev) return;
+      var t = ev.type;
+      if (t === 'endDrag' || t === 'blockDrag' || t === 'create' ||
+          (t === 'drag' && !ev.isStart) || t === 'selected') {
+        onBlockEvent(ev); return;
+      }
+      if (focusBlockId && !ev.isUiEvent) scheduleScan(340);
+    });
+    return true;
+  }
+  // 尝试把当前主工作区绑上；成功返回 true。供 install 轮询与 GUI 主动调用。
+  function tryBindMain () {
+    var ws = activeWorkspace;
+    if (!ws || typeof ws.addChangeListener !== 'function') {
+      ws = Blockly.getMainWorkspace && Blockly.getMainWorkspace();
+    }
+    if (!ws || (ws.options && ws.options.readOnly)) return false;
+    return bindWorkspace(ws);
+  }
+
   // ---------- 扫描触发 ----------
   function scan (opts) {
     opts = opts || {};
@@ -962,6 +998,8 @@ var DEFAULT_RULES = [{"id":"lib9-m2-a","libid":"LIB-009","title":"自定义函�
     var ws = activeWorkspace || (Blockly.getMainWorkspace && Blockly.getMainWorkspace());
     if (!ws || (ws.options && ws.options.readOnly)) { clearGhost(); return; }
     activeWorkspace = ws;
+    // 兜底绑定：若事件监听尚未挂到该工作区（延迟 inject / 轮询尚未跑），此处补绑
+    if (ws !== boundWorkspace) bindWorkspace(ws);
     var block = null;
     if (focusBlockId) block = ws.getBlockById && ws.getBlockById(focusBlockId);
     if (!block && ws.getSelected && ws.getSelected()) block = ws.getSelected();
@@ -997,22 +1035,20 @@ var DEFAULT_RULES = [{"id":"lib9-m2-a","libid":"LIB-009","title":"自定义函�
   function install () {
     if (GC.installed) return;
     GC.installed = true;
-    var ws = Blockly.getMainWorkspace && Blockly.getMainWorkspace();
-    if (ws && ws.options && ws.options.ghostCompletion &&
-        typeof ws.options.ghostCompletion.enabled === 'boolean') {
-      enabled = ws.options.ghostCompletion.enabled;
-    }
-    if (ws && ws.addChangeListener) {
-      ws.addChangeListener(function (ev) {
-        if (!enabled || inPreviewOp || !ev) return;
-        var t = ev.type;
-        if (t === 'endDrag' || t === 'blockDrag' || t === 'create' ||
-            (t === 'drag' && !ev.isStart) || t === 'selected') {
-          onBlockEvent(ev); return;
-        }
-        if (focusBlockId && !ev.isUiEvent) scheduleScan(340);
-      });
-    }
+
+    // 关键修复：scratch-gui 的主工作区由 React 延迟 inject，脚本加载时
+    // Blockly.getMainWorkspace() 常为 null，旧代码只在此时绑定一次 change listener，
+    // 导致事件监听从未挂上 → 新建/选择积木都无法触发补全检测。
+    // 这里改为「轮询绑定」：持续尝试直到拿到主工作区并绑定成功，成功后停止。
+    tryBindMain();
+    var bindAttempts = 0;
+    var bindTimer = setInterval(function () {
+      bindAttempts++;
+      if (tryBindMain() || bindAttempts >= 120) { // 最多约 12s（100ms × 120）
+        clearInterval(bindTimer);
+      }
+    }, 100);
+
     GC.scan = function () { scan({force: true}); };
     GC.getRules = function () { return loadRules(); };
     GC.setRules = function (rules) {
@@ -1022,13 +1058,20 @@ var DEFAULT_RULES = [{"id":"lib9-m2-a","libid":"LIB-009","title":"自定义函�
     };
     GC.setEnabled = function (v) { enabled = !!v; if (!enabled) clearGhost(); else scheduleScan(200); };
     GC.isEnabled = function () { return enabled; };
+    // 供 GUI/外部在工作区就绪后主动绑定（幂等）
+    GC.attach = function (ws) {
+      if (ws) { activeWorkspace = ws; bindWorkspace(ws); }
+      else tryBindMain();
+      return boundWorkspace;
+    };
     GC.reset = function () { focusBlockId = null; focusChain = null; dismissedKey = ''; groups = []; gi = 0; vi = 0; clearGhost(); };
     try {
       window.addEventListener('rw:completion-rules-changed', function () { clearGhost(); });
     } catch (e) {}
     setTimeout(function () {
       try {
-        var w = Blockly.getMainWorkspace && Blockly.getMainWorkspace();
+        var w = activeWorkspace || (Blockly.getMainWorkspace && Blockly.getMainWorkspace());
+        if (w) tryBindMain();
         if (w && w.getSelected && w.getSelected()) onBlockEvent({blockId: w.getSelected().id});
       } catch (e) {}
     }, 1000);
